@@ -72,6 +72,14 @@ test("every request needs a GitHub sign-in, started with a state the callback mu
   expect(to.searchParams.get("client_id")).toBe("client-1");
   expect(to.searchParams.get("redirect_uri")).toBe(`${srv.url}/auth/callback`);
   expect(to.searchParams.get("state")!.length).toBeGreaterThan(20);
+  // A public repo asks only for public_repo, so the token never reaches the reviewer's private repos.
+  expect(to.searchParams.get("scope")).toBe("public_repo");
+  const orgTo = new URL((await fetch(`${orgSrv.url}/auth/login`, { redirect: "manual" })).headers.get("location")!);
+  expect(orgTo.searchParams.get("scope")).toBe("public_repo read:org");
+  const priv = await start("private", { F2W_REVIEW_PRIVATE: "1" });
+  const privTo = new URL((await fetch(`${priv.url}/auth/login`, { redirect: "manual" })).headers.get("location")!);
+  expect(privTo.searchParams.get("scope")).toBe("repo");
+  priv.stop();
   const cookie = begin.headers.getSetCookie()[0];
   expect(cookie).toContain("HttpOnly");
   expect(cookie).toContain("Secure");

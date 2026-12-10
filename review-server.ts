@@ -28,6 +28,7 @@ export type ReviewServerConfig = {
   base: string;
   path: string;
   org?: string;
+  privateRepo: boolean;
   publicUrl?: string;
   githubApi: string;
   githubWeb: string;
@@ -49,6 +50,9 @@ export function configFromEnv(env: Record<string, string | undefined>, { dir, po
     repo: env.F2W_REVIEW_REPO!, base: env.F2W_REVIEW_BASE || "main",
     path: (env.F2W_REVIEW_PATH || "").replace(/^\/+|\/+$/g, "").replace(/^\.$/, ""),
     org: env.F2W_REVIEW_ORG || undefined,
+    // A public docs repo only needs public_repo, which leaves the reviewer's private repos out of
+    // reach of the token this server holds. Private repos need the full repo scope.
+    privateRepo: env.F2W_REVIEW_PRIVATE === "1",
     publicUrl: env.F2W_REVIEW_URL?.replace(/\/$/, ""),
     githubApi: (env.F2W_GITHUB_API || "https://api.github.com").replace(/\/$/, ""),
     githubWeb: (env.F2W_GITHUB_WEB || "https://github.com").replace(/\/$/, ""),
@@ -319,7 +323,7 @@ export async function startReviewServer(cfg: ReviewServerConfig) {
     const url = new URL(req.url);
     const state = b64url(randomBytes(24));
     const next = safeNext(url.searchParams.get("next"));
-    const scope = cfg.org ? "repo read:org" : "repo";
+    const scope = [cfg.privateRepo ? "repo" : "public_repo", ...(cfg.org ? ["read:org"] : [])].join(" ");
     const to = new URL(cfg.githubWeb + "/login/oauth/authorize");
     to.searchParams.set("client_id", cfg.clientId);
     to.searchParams.set("redirect_uri", origin(req) + "/auth/callback");

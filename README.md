@@ -228,8 +228,10 @@ Setup:
 3. Serve it over HTTPS. The session cookie is `HttpOnly`, `Secure` and
    `SameSite=Lax`, so browsers only send it over HTTPS (or to `localhost`).
 
-The app asks for the `repo` scope (plus `read:org` when `F2W_REVIEW_ORG` is
-set), because marks are commits and a pull request made as the reviewer.
+The app asks for the `public_repo` scope (plus `read:org` when
+`F2W_REVIEW_ORG` is set), because marks are commits and a pull request made as
+the reviewer. That scope cannot reach the reviewer's private repos. For docs in
+a private repo, set `F2W_REVIEW_PRIVATE=1` to ask for the full `repo` scope.
 Sessions last eight hours and hold the token sealed in the cookie, never on
 disk; restarting the server keeps people signed in.
 
