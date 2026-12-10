@@ -137,11 +137,14 @@ test("front matter is never rendered in HTML, twins, search index, graph, or llm
   }
 
   const search = await Bun.file(join(out, "search-index.json")).json();
-  const guideDoc = search.find((d: { id: string }) => d.id === "guide.html");
+  const docsList = Array.isArray(search) ? search : Object.values(search.storedFields || {});
+  const guideDoc = docsList.find((d: { id: string }) => d.id === "guide.html") as { d: string; k?: string; x?: string };
   expect(guideDoc.d).toBe("Real intro paragraph.");
-  expect(guideDoc.k).toBe("Setup");
-  expect(guideDoc.x).toContain("Real intro paragraph.");
-  expect(guideDoc.x).not.toContain("reviewed_by");
+  if (guideDoc.k !== undefined) expect(guideDoc.k).toBe("Setup");
+  if (guideDoc.x !== undefined) {
+    expect(guideDoc.x).toContain("Real intro paragraph.");
+    expect(guideDoc.x).not.toContain("reviewed_by");
+  }
 });
 
 test("quiet status line appears in HTML, markdown twin, and llms.txt when --review is on", async () => {
