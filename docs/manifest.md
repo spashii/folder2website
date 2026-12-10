@@ -43,6 +43,7 @@ ignore it.
 | `i18n` | translations: `{ defaultLocale, locales: [{ code, label }] }`. See [i18n](#i18n-translations) |
 | `comments` | giscus comments per page (opt-in). See [comments](#comments-giscus) |
 | `redirects` | old-path to target-page redirect map (also accepted as top-level `redirects`). See [redirects](#redirects) |
+| `lint` | custom content lint rules (`forbidden`, `required`) checked during builds and `--check`. See [lint](#lint) |
 
 Only `background_color` and `theme_color` are read from the standard keys for
 color; every other palette color (`fg`, `muted`, `line`, and the whole `dark`
@@ -132,6 +133,59 @@ under `readme_site` (or at the top level of `manifest.json` as a fallback):
 - `--check` reports `f2w/redirect-target-missing` if a target does not exist
   among the built pages, and `f2w/redirect-shadows-page` if a source collides
   with a real built page.
+
+## lint
+
+Custom content lint rules run against every page's markdown content during
+`--check` (and print alongside other diagnostics during normal builds). Leading
+YAML front matter is skipped while preserving 1-based line numbers from the top
+of the file. Configure rules under `readme_site.lint` (top-level `lint` is also
+accepted as a fallback):
+
+```json
+"lint": {
+  "forbidden": [
+    {
+      "id": "no-internal-codename",
+      "pattern": "\\bProject\\s+Zephyr\\b",
+      "flags": "gi",
+      "message": "Use the public product name instead of the internal codename.",
+      "severity": "error",
+      "allow": ["docs/security.md", "developers/*"]
+    }
+  ],
+  "required": [
+    {
+      "id": "has-overview",
+      "pattern": "^## Overview\\b",
+      "flags": "m",
+      "message": "Guide pages should include an Overview section.",
+      "severity": "warn",
+      "files": ["guides/*"]
+    }
+  ]
+}
+```
+
+- `forbidden[]`: reports every regex match with its exact `file:line:column`.
+  - `id` (optional): diagnostic code becomes `f2w/lint/<id>` (defaults to `f2w/lint/forbidden`).
+  - `pattern`: regular expression string.
+  - `flags` (optional): regex flags; defaults to `"gi"`, and global matching (`g`) is always preserved.
+  - `message`: diagnostic message.
+  - `severity` (optional): `"error"` (default) or `"warn"`. Error findings cause `--check` to exit 1.
+  - `allow` (optional): relative file paths, directory prefixes, or glob patterns (e.g. `"docs/security.md"`, `"developers/*"`) exempt from this rule.
+- `required[]`: checks that every matching page matches `pattern` at least once; reports at line 1, column 1 when missing.
+  - `id` (optional): diagnostic code becomes `f2w/lint/<id>` (defaults to `f2w/lint/required`).
+  - `pattern`: regular expression string.
+  - `flags` (optional): regex flags; defaults to `"i"`.
+  - `message`: diagnostic message.
+  - `severity` (optional): `"warn"` (default) or `"error"`.
+  - `files` (optional): relative file paths, directory prefixes, or glob patterns restricting which pages the rule applies to (all pages when omitted).
+
+To keep private rule lists (such as customer names or internal identifiers) out
+of the repository, pass `--lint-config <path>` (repeatable). Each JSON file may
+contain `{ "forbidden": [...], "required": [...] }` or `{ "lint": { ... } }` and
+is merged with any rules from `manifest.json`.
 
 ## example
 
