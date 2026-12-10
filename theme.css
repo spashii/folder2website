@@ -434,6 +434,15 @@ body.graph-open-body { overflow: hidden; }
 .rq-title { margin: 0 0 6px; font-weight: 700; }
 .review-queue ul { margin: 0; }
 .rq-why { color: var(--muted); font-size: .85em; }
+.rq-bar { height: 6px; margin: 4px 0 12px; border-radius: 999px; background: color-mix(in srgb, var(--fg) 10%, transparent); overflow: hidden; }
+.rq-bar span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.rq-sub { margin: 10px 0 4px; font-weight: 600; }
+.rq-fresh { margin-top: 10px; }
+.rq-fresh summary { cursor: pointer; font-weight: 600; }
+.rq-fresh ul { margin-top: 6px; }
+/* the dot sits after the title and never drops onto a line of its own */
+.sb-row a { display: flex; align-items: center; gap: 8px; }
+.sb-row a .review-dot { flex: none; margin: 0; }
 
 /* right-side "On this page" outline, pinned to the right edge on wide screens */
 :root { --otp-w: 224px; --gap: 48px; }

@@ -37,7 +37,10 @@ test("--review-status shows only the status line; --review keeps the staff marke
   const staff = join(work, "staff");
   expect((await run(docs, "--out", staff, "--review")).exitCode).toBe(0);
   const staffHome = await Bun.file(join(staff, "index.html")).text();
-  expect(staffHome).toContain("Awaiting review (3)");
-  expect(staffHome).toContain('<span class="review-dot"');
+  expect(staffHome).toContain("Reviewed 0 of 3 pages");
+  expect(staffHome).toContain("<summary>Changed since review (1)</summary>".replace("<summary>", '<p class="rq-sub">').replace("</summary>", "</p>"));
+  expect(staffHome).toContain("<summary>Not reviewed yet (2)</summary>");
+  // the changed page keeps its sidebar dot even at a fresh start
+  expect(staffHome).toContain('Access<span class="review-dot" title="Awaiting review">');
   expect(await Bun.file(join(staff, "access.html")).text()).toContain('class="review-diff"');
 });

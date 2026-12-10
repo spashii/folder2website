@@ -69,6 +69,10 @@ const toMark = argv.reduce((a, x, i) => (x === "--mark-reviewed" && argv[i + 1] 
 // not read as one long to-do list.
 const reviewFlag = argv.includes("--review");
 const statusFlag = !reviewFlag && argv.includes("--review-status");
+// Sidebar dots in the staff view: a page that changed since its review always gets one; a page never
+// reviewed gets one only once most pages are reviewed, so a fresh site is not a column of dots.
+let quietNew = false;
+const flagged = (r) => reviewFlag && needsReview(r) && !(quietNew && r?.state === "new");
 const requireReview = argv.includes("--require-review");
 
 const here = import.meta.dir;
@@ -598,11 +602,20 @@ function reviewBadge(r) {
 function statusLine(r) {
   return r ? `<p class="review-badge review-status">${esc(reviewNote(r))}</p>` : "";
 }
+// The staff home page opens with progress, then what changed since its review (that needs a second look),
+// then the pages never reviewed, folded away while there are many of them: when everything is new,
+// labelling each page "new" says nothing.
 function reviewQueue(pages) {
-  const waiting = pages.filter((p) => needsReview(p.review));
-  if (!waiting.length) return `<p class="review-queue review-clear">Every page is reviewed.</p>`;
-  const li = (p) => `<li><a href="${esc(p.outRel)}">${esc(p.title)}</a> <span class="rq-why">${p.review.state === "new" ? "new" : "changed"}</span></li>`;
-  return `<section class="review-queue" aria-label="Awaiting review"><p class="rq-title">Awaiting review (${waiting.length})</p><ul>${waiting.map(li).join("")}</ul></section>`;
+  const changed = pages.filter((p) => p.review?.state === "changed");
+  const fresh = pages.filter((p) => p.review?.state === "new");
+  if (!changed.length && !fresh.length) return `<p class="review-queue review-clear">Every page is reviewed.</p>`;
+  const done = pages.length - changed.length - fresh.length;
+  const li = (p) => `<li><a href="${esc(p.outRel)}">${esc(p.title)}</a></li>`;
+  const changedHtml = changed.length ? `<p class="rq-sub">Changed since review (${changed.length})</p><ul>${changed.map(li).join("")}</ul>` : "";
+  const freshHtml = fresh.length ? `<details class="rq-fresh"${fresh.length <= 10 ? " open" : ""}><summary>Not reviewed yet (${fresh.length})</summary><ul>${fresh.map(li).join("")}</ul></details>` : "";
+  return `<section class="review-queue" aria-label="Review progress"><p class="rq-title">Reviewed ${done} of ${pages.length} pages</p>`
+    + `<div class="rq-bar" role="progressbar" aria-label="Pages reviewed" aria-valuemin="0" aria-valuemax="${pages.length}" aria-valuenow="${done}"><span style="width:${Math.round((done / pages.length) * 100)}%"></span></div>`
+    + `${changedHtml}${freshHtml}</section>`;
 }
 const afterTitle = (body, html) => body.includes("</h1>") ? body.replace("</h1>", `</h1>\n${html}`) : html + body;
 const afterTagline = (body, html) => { const m = body.match(/<p class="tagline">[\s\S]*?<\/p>/); return m ? body.replace(m[0], m[0] + "\n" + html) : afterTitle(body, html); };
@@ -1320,7 +1333,7 @@ async function buildSidebarTree(root, pages) {
   const home = pages.find((p) => p.isIndex) || pages[0];
   const byMd = new Map(pages.map((p) => [p.mdRel, p]));
   const placed = new Set([home.outRel]);
-  const item = (title, page) => ({ title: title || page.title, outRel: page.outRel, children: [], awaiting: reviewFlag && needsReview(page.review) });
+  const item = (title, page) => ({ title: title || page.title, outRel: page.outRel, children: [], awaiting: flagged(page.review) });
   const explicit = join(root, posix.dirname(home.mdRel), "sidebar.json");
   if (existsSync(explicit)) {
     const conv = (entries) => (entries || []).map((e) => {
@@ -1647,8 +1660,9 @@ async function build(root, { serve = false } = {}) {
     commentsOut = { ...commentsCfg, themeUrl };
   }
 
+  quietNew = pages.filter((p) => p.review?.state === "new").length * 2 > pages.length;
   const sidebarTree = showSidebar ? await buildSidebarTree(root, pages.filter((p) => p.locale === defaultLocale)) : null;
-  if (sidebarTree) sidebarTree.homeAwaiting = reviewFlag && needsReview(pages.find((p) => p.isIndex)?.review);
+  if (sidebarTree) sidebarTree.homeAwaiting = flagged(pages.find((p) => p.isIndex)?.review);
   const reviewing = pages.some((p) => p.review);
   for (const pg of pages) {
     if (reviewing) {
