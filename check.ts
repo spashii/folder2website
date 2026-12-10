@@ -139,6 +139,37 @@ export function unlinkedFiles(allMd: string[], reached: Set<string>, isTranslati
   }
 }
 
+export function checkReviews(
+  pages: { mdRel: string; review?: { state: "reviewed" | "changed" | "new"; by?: string; at?: string } }[],
+  severity: Severity,
+  formatDate: (d?: string) => string,
+  report: ReturnType<typeof createDiagnostics>["report"],
+) {
+  for (const p of pages) {
+    const r = p.review;
+    if (!r || r.state === "reviewed") continue;
+    if (r.state === "new") {
+      report({
+        code: "unreviewed",
+        severity,
+        file: p.mdRel,
+        message: "page has not been reviewed yet",
+        fix: { description: `run with --mark-reviewed ${p.mdRel} --reviewer "<name>" after reviewing` },
+      });
+    } else if (r.state === "changed") {
+      const who = r.by ? `${r.by}'s review` : "last review";
+      const when = r.at ? ` on ${formatDate(r.at)}` : "";
+      report({
+        code: "changed-since-review",
+        severity,
+        file: p.mdRel,
+        message: `page changed since ${who}${when}`,
+        fix: { description: `re-read and run with --mark-reviewed ${p.mdRel} --reviewer "<name>"` },
+      });
+    }
+  }
+}
+
 export function summarize(list: Diagnostic[]) {
   const errors = list.filter((d) => d.severity === "error").length;
   return { errors, warnings: list.length - errors, total: list.length, files: new Set(list.map((d) => d.file)).size };
