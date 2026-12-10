@@ -6,7 +6,7 @@ Build a static site from a repo or markdown folder.
 - Follows local markdown links recursively.
 - Copies referenced assets.
 - Writes HTML and markdown twins to `site/`.
-- No frontmatter.
+- Optional YAML front matter (for review metadata and page overrides).
 
 ## Run
 
@@ -46,9 +46,13 @@ GITHUB_TOKEN=github_pat_... bunx github:spashii/folder2website#main owner/repo
 - `--check`: check the folder instead of building it. Exits 1 on errors. See
   [Check](#check).
 - `--json`: with `--check`, print the findings as JSON.
-- `--review`: show review markers. Off by default. See [Review](#review).
-- `--mark-reviewed <file.md>`: record that a person reviewed this page, with
-  or without `--review`. Repeatable. `all` marks every page.
+- `--review`: show quiet review status lines and review markers. Off by default.
+  See [Review](#review).
+- `--require-review`: with `--check`, fail (exit 1) when any page is unreviewed
+  or changed since review.
+- `--mark-reviewed <file.md>`: record that a person reviewed this page in its
+  YAML front matter and `reviewed.json`, with or without `--review`. Repeatable.
+  `all` marks every page.
 - `--reviewer <name>`: the name stored with a mark. Default: `git config
   user.name`, then `$USER`.
 - `--serve`: live preview.
@@ -94,7 +98,9 @@ README.md:6:10  error  f2w/broken-link
 Errors: `broken-link`, `broken-anchor` (only H2 and H3 headings get anchors),
 `missing-asset`, `plantuml-failed`, `sidebar-entry`. Warnings: `outside-folder`,
 `unlinked-file` (a markdown file no page links to; folders starting with `_`
-or `.` are skipped), `single-h1`, `heading-hierarchy`, `code-block-lang`.
+or `.` are skipped), `single-h1`, `heading-hierarchy`, `code-block-lang`, and
+(when review tracking is active) `unreviewed` and `changed-since-review`
+(promoted to errors with `--require-review`).
 
 The JSON is `{ version, summary, diagnostics }`, plus `review` with
 `--review`, so an agent can fix the findings and run it again.
@@ -102,23 +108,44 @@ The JSON is `{ version, summary, diagnostics }`, plus `review` with
 ## Review
 
 For drafts an agent writes and a person reads. Off by default; `--review` turns
-it on. `reviewed.json`, beside the home page, records each reviewed page with a
-fingerprint of its text. A page with no entry, or whose text changed since,
-reads as awaiting review:
+it on. Pages may carry optional YAML front matter between `---` lines:
 
-- a line under its title, and for a changed page, what changed since the
-  review, down to the words;
-- a dot beside it in the sidebar;
+```yaml
+---
+generated_by: an agent
+reviewed_by: Alex Doe
+reviewed_at: 2026-12-10
+review_hash: sha256:...
+---
+```
+
+Front matter is always stripped from HTML, markdown twins, search, and
+`llms-full.txt`, even when `--review` is off. A page is `reviewed` only when
+`review_hash` matches its current body (excluding front matter and whitespace).
+`reviewed.json` beside the home page continues to work for existing sites and
+stores body snapshots for word/line diffs; front matter takes precedence when
+`reviewed_by` or `review_hash` is set.
+
+When `--review` is on, each page shows:
+
+- a quiet status line under its title (e.g. `Written by an agent · Reviewed by
+  Alex Doe on 10 Dec 2026`, `Written by an agent · Not reviewed yet`, or
+  `Changed since Alex Doe's review on 10 Dec 2026`), plus word-level diffs for
+  changed pages;
+- a dot beside unreviewed or changed pages in the sidebar;
 - a list of every page awaiting review on the home page;
-- a note in its markdown twin and in `llms.txt`, so agents know a person has
-  not checked it.
+- the same status line in its markdown twin and in `llms.txt`, so agents know.
 
 Whitespace changes do not count. Nothing depends on git, so a plain folder works.
+`--mark-reviewed` writes `reviewed_by`, `reviewed_at`, and `review_hash` into
+each marked file's front matter (preserving existing keys like `generated_by`)
+and updates `reviewed.json`.
 
 ```sh
 bunx github:spashii/folder2website#main . --review
 bunx github:spashii/folder2website#main . --review --mark-reviewed access.md
-bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer Sameer
+bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer "Alex Doe"
+bunx github:spashii/folder2website#main . --check --require-review
 ```
 
 ## Rendering

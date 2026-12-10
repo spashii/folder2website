@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 // folder2website - render a repo's README (and every .md it links to), or any
 // folder of markdown (a Notion/Obsidian export, a skills dir), as a clean,
-// self-contained static site. Bun-native. No config, no frontmatter.
+// self-contained static site. Bun-native. No config, optional front matter.
 //
 //   folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...]
 //                                 [--base-url https://...] [--manifest <path>] [--clone-dir <dir>]
 //                                 [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages]
-//                                 [--check [--json]] [--review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>]
+//                                 [--check [--json]] [--review] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>]
 //                                 [--port 4321] [--serve]
 //
 // ponytail: a small script, not a framework. Want search/sidebar/versioning?
@@ -23,11 +23,12 @@ import { dirname, join, resolve, relative, posix, extname } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { makeOgPng } from "./og.ts";
-import { checkLinks, createDiagnostics, formatJson, formatPretty, lintMarkdown, locate, markdownFiles, summarize, unlinkedFiles } from "./check.ts";
-import { REVIEW_FILE, loadReviews, mark, needsReview, reviewNote, reviewState, saveReviews } from "./review.ts";
+import { checkLinks, checkReviews, createDiagnostics, formatJson, formatPretty, lintMarkdown, locate, markdownFiles, summarize, unlinkedFiles } from "./check.ts";
+import { hasReviewFrontMatter, parseFrontMatter, updateFrontMatter } from "./frontmatter.ts";
+import { REVIEW_FILE, fingerprint, formatReviewDate, loadReviews, mark, needsReview, reviewNote, reviewState, saveReviews } from "./review.ts";
 
 const argv = process.argv.slice(2);
-const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve]";
+const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve]";
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(usage);
   process.exit(0);
@@ -60,6 +61,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const seeds = argv.reduce((a, x, i) => (x === "--entry" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
 const toMark = argv.reduce((a, x, i) => (x === "--mark-reviewed" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
 const reviewFlag = argv.includes("--review");
+const requireReview = argv.includes("--require-review");
 
 const here = import.meta.dir;
 const themePath = join(here, "theme.css");
@@ -140,7 +142,7 @@ function llmsTxt(pages, { siteTitle, base, defaultLocale }) {
   // A page that opens on a table or a list has no sentence to offer: try its first real paragraph, else leave the note off.
   const plain = (s) => (s || "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*`]/g, "").replace(/\s+/g, " ").trim();
   const prose = (s) => (/^(\||>|[-*+] |\d+[.)] )/.test(s) ? "" : s);
-  const entry = (p) => { const note = [needsReview(p.review) ? "Awaiting review." : "", ogTagline(prose(plain(p.tagline)) || prose(firstPara(p.src)))].filter(Boolean).join(" "); return `- [${p.title}](${llmsUrl(base, p.twinRel)})${note ? `: ${note}` : ""}`; };
+  const entry = (p) => { const note = [p.review ? `${reviewNote(p.review)}.` : "", ogTagline(prose(plain(p.tagline)) || prose(firstPara(p.src)))].filter(Boolean).join(" "); return `- [${p.title}](${llmsUrl(base, p.twinRel)})${note ? `: ${note}` : ""}`; };
   const groups = new Map();
   for (const p of pages) {
     // "Optional" is the spec's name for links an agent may skip: a translation repeats a page it already has.
@@ -151,7 +153,7 @@ function llmsTxt(pages, { siteTitle, base, defaultLocale }) {
   const optional = groups.get("Optional"); groups.delete("Optional");
   if (optional) groups.set("Optional", optional); // the spec reads it last
   const sections = [...groups].map(([label, items]) => `## ${label}\n\n${items.join("\n")}`);
-  const reviewed = pages.some((p) => p.review) && 'Pages noted "Awaiting review." have not been checked by a person since they last changed.';
+  const reviewed = pages.some((p) => p.review) && 'Pages carry their review status ("Not reviewed yet", "Changed since ...", or "Reviewed by ...").';
   return [`# ${siteTitle}`, summary && `> ${summary}`, reviewed, ...sections].filter(Boolean).join("\n\n") + "\n";
 }
 // llms-full.txt is a convention, not part of the spec: every page inline, each under its own H1
@@ -434,18 +436,8 @@ function markStandaloneActionLinks(body) {
 async function renderMd(src, mdRel, queue, seen, assets) {
   const raw = src;
   rendering = { mdRel, raw };
-  src = src.trim();
-  // folder2website is frontmatter-less by design; our docs use YAML frontmatter, so strip
-  // and lightly parse a leading --- block and let title/description seed the page metadata.
-  const fm = {};
-  const fmMatch = src.match(/^---\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/);
-  if (fmMatch) {
-    for (const line of fmMatch[1].split(/\r?\n/)) {
-      const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-      if (kv) fm[kv[1]] = kv[2].trim().replace(/^["']|["']$/g, "");
-    }
-    src = src.slice(fmMatch[0].length).trim();
-  }
+  const { data: fm, body: stripped } = parseFrontMatter(raw);
+  src = stripped.trim();
   const title = fm.title || src.match(/^#\s+(.+)$/m)?.[1].trim() || posix.basename(mdRel);
   const tagline = fm.description || src.split(/\n\s*\n/).map((b) => b.trim())
     .find((b) => {
@@ -483,7 +475,7 @@ async function renderMd(src, mdRel, queue, seen, assets) {
   });
   const ids = new Set([...body.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
   lintMarkdown(raw, mdRel, diag.report);
-  return { title, tagline, body, src, raw, refs, ids, outLinks, hasMermaid: body.includes('<pre class="mermaid">') };
+  return { title, tagline, body, src, raw, fm, refs, ids, outLinks, hasMermaid: body.includes('<pre class="mermaid">') };
 }
 
 function authorHtml(commit) {
@@ -543,11 +535,13 @@ const mermaidScript = (prefix) => `
 })();
     </script>`;
 
-// Review markers: a line under the title of a page awaiting review, with what changed since the
-// last review; on the home page, the list of every page awaiting review.
+// Review markers: a quiet status line under the title of each page (with what changed since the
+// last review for edited pages); on the home page, the list of every page awaiting review.
 function reviewBadge(r) {
-  if (!needsReview(r)) return "";
-  if (r.state === "new") return `<p class="review-badge"><span class="review-dot"></span>Awaiting review</p>`;
+  if (!r) return "";
+  const line = esc(reviewNote(r));
+  if (r.state === "reviewed") return `<p class="review-badge review-ok">${line}</p>`;
+  if (r.state === "new") return `<p class="review-badge"><span class="review-dot"></span>${line}</p>`;
   const word = (w) => w.op === "+" ? `<ins>${esc(w.text)}</ins>` : w.op === "-" ? `<del>${esc(w.text)}</del>` : esc(w.text);
   const row = (c) => c.op === "~"
     ? `<div class="rd-mod"><span class="sr-only">Edited: </span>${c.words.map(word).join("")}</div>`
@@ -555,7 +549,7 @@ function reviewBadge(r) {
   const all = r.changes || [], shown = all.slice(0, 40);
   const changes = shown.map(row).join("") + (all.length > shown.length ? `<p class="rd-more">and ${all.length - shown.length} more changed lines</p>` : "");
   const diff = changes ? `<details class="review-diff"><summary>What changed since then</summary>${changes}</details>` : "";
-  return `<div class="review-badge"><p><span class="review-dot"></span>Changed since ${esc(r.by || "someone")} reviewed it ${relativeDate(r.at)}</p>${diff}</div>`;
+  return `<div class="review-badge"><p><span class="review-dot"></span>${line}</p>${diff}</div>`;
 }
 function reviewQueue(pages) {
   const waiting = pages.filter((p) => needsReview(p.review));
@@ -599,7 +593,6 @@ function pageHtml({ title, tagline, body, theme, extraCss, depth, og, canonical,
     : "";
   // Search and the knowledge graph live in the top-right controls, not the footer.
   const actions = showFooterActions ? `<div class="meta-actions">${[gitLink, copy].filter(Boolean).join(" · ")}</div>` : "";
-  if (review?.state === "reviewed") lines.unshift(`Reviewed ${relativeDate(review.at)} by ${esc(review.by || "unknown")}`);
   const metaBody = actions + lines.map((line) => `<div class="meta-line">${line}</div>`).join("") + madeWith;
   const meta = metaBody ? `\n      <footer class="meta">${metaBody}</footer>` : "";
   const graphIcon = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5.2 5.7 8 8m4.8-2.3L10 8m-1 2.2v2.3"/><circle cx="4" cy="4.5" r="2"/><circle cx="14" cy="4.5" r="2"/><circle cx="9" cy="14.5" r="2"/><circle cx="9" cy="9" r="1.7"/></svg>`;
@@ -1299,21 +1292,35 @@ async function build(root, { serve = false } = {}) {
   unlinkedFiles(allMd, seen, (rel) => !!altRe && altRe.test(rel), diag.report);
 
   // Review markers are off unless --review asks for them, so a published site never shows
-  // them by accident. --mark-reviewed records state either way, before rendering, so pages
-  // just marked already read as reviewed when the markers are on.
-  let reviews = reviewFlag || toMark.length ? (await loadReviews(root)) ?? { version: 1, pages: {} } : null;
+  // them by accident. --mark-reviewed records state in front matter and reviewed.json
+  // before rendering, so pages just marked already read as reviewed when markers are on.
+  const hasReviewMeta = pages.some((p) => hasReviewFrontMatter(p.fm));
+  const hasReviewFile = existsSync(join(root, REVIEW_FILE));
+  const trackReviews = reviewFlag || requireReview || hasReviewMeta || hasReviewFile;
+  let reviews = trackReviews || toMark.length ? (await loadReviews(root)) ?? { version: 1, pages: {} } : null;
   if (toMark.length && checkOnly) console.warn(`  --mark-reviewed ignored: --check never writes`);
   else if (toMark.length) {
     const by = flag("--reviewer") || (await gitOut(["-C", root, "config", "user.name"])) || process.env.USER || "unknown";
+    const today = new Date().toISOString().slice(0, 10);
     const byRel = new Map(pages.map((p) => [p.mdRel, p]));
     for (const want of toMark) {
       const picked = want === "all" ? pages : [byRel.get(posix.normalize(want))].filter(Boolean);
       if (!picked.length) console.warn(`  --mark-reviewed: ${want} is not a page of the site`);
-      for (const p of picked) mark(reviews, p.mdRel, p.raw, by);
+      for (const p of picked) {
+        const updatedRaw = updateFrontMatter(p.raw, { reviewed_by: by, reviewed_at: today, review_hash: fingerprint(p.src) });
+        await write(join(root, p.mdRel), updatedRaw);
+        p.raw = updatedRaw;
+        p.fm = parseFrontMatter(updatedRaw).data;
+        mark(reviews, p.mdRel, updatedRaw, by, today);
+      }
     }
     await saveReviews(root, reviews);
   }
-  if (reviews && reviewFlag) for (const p of pages) p.review = reviewState(reviews, p.mdRel, p.raw);
+  if (trackReviews) {
+    const evaluated = pages.map((p) => ({ mdRel: p.mdRel, review: reviewState(reviews, p.mdRel, p.raw) }));
+    if (reviewFlag) for (let i = 0; i < pages.length; i++) pages[i].review = evaluated[i].review;
+    checkReviews(evaluated, requireReview ? "error" : "warn", formatReviewDate, diag.report);
+  }
 
   if (!pages.some((p) => outName(p.mdRel) === "index.html")) pages[0].asIndex = true;
   const siteTitle = cfg.title || (pages.find((p) => p.asIndex || outName(p.mdRel) === "index.html") ?? pages[0]).title;
