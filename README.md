@@ -73,6 +73,9 @@ GITHUB_TOKEN=github_pat_... bunx github:spashii/folder2website#main owner/repo
 - With `--base-url`, the output includes `sitemap.xml` and `robots.txt`, and
   every page carries schema.org JSON-LD (`WebSite` for the home page, `WebPage`
   otherwise).
+- With `redirects` in `manifest.json`, static HTML redirect pages (with
+  relative URLs safe under subfolders) and a root `_redirects` file are
+  written. See [`docs/manifest.md`](docs/manifest.md#redirects).
 
 ## Check
 
@@ -92,7 +95,8 @@ README.md:6:10  error  f2w/broken-link
 ```
 
 Errors: `broken-link`, `broken-anchor` (only H2 and H3 headings get anchors),
-`missing-asset`, `plantuml-failed`, `sidebar-entry`. Warnings: `outside-folder`,
+`missing-asset`, `plantuml-failed`, `sidebar-entry`, `redirect-target-missing`,
+`redirect-shadows-page`. Warnings: `outside-folder`,
 `unlinked-file` (a markdown file no page links to; folders starting with `_`
 or `.` are skipped), `single-h1`, `heading-hierarchy`, `code-block-lang`.
 

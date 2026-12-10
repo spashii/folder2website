@@ -42,6 +42,7 @@ ignore it.
 | `logo_dark` | alternate logo shown in dark mode (the `icons[]` logo is used in light mode) |
 | `i18n` | translations: `{ defaultLocale, locales: [{ code, label }] }`. See [i18n](#i18n-translations) |
 | `comments` | giscus comments per page (opt-in). See [comments](#comments-giscus) |
+| `redirects` | old-path to target-page redirect map (also accepted as top-level `redirects`). See [redirects](#redirects) |
 
 Only `background_color` and `theme_color` are read from the standard keys for
 color; every other palette color (`fg`, `muted`, `line`, and the whole `dark`
@@ -101,6 +102,36 @@ Note: giscus fetches the theme CSS cross-origin, so the host must send
 `Access-Control-Allow-Origin` (the built-in `--serve` does). A secure giscus
 iframe also cannot read a theme from `http://localhost` (browser local-network
 policy) - the theme applies once the site is served over HTTPS.
+
+## redirects
+
+Keep old links working after renaming or moving pages. Add a `redirects` map
+under `readme_site` (or at the top level of `manifest.json` as a fallback):
+
+```json
+"redirects": {
+  "old/guide": "guides/getting-started.html",
+  "/legacy/intro.html": "guides/intro.md",
+  "home-old": "/"
+}
+```
+
+- Source paths have leading slashes stripped. Extensionless sources (like
+  `old/guide`) emit both `old/guide/index.html` and `old/guide.html` (unless a
+  real page exists there) so both clean URLs and `.html` URLs work on static
+  hosts. Sources ending in `.html` emit that file only.
+- Target paths accept `.md`, `.html`, extensionless paths, or `/` (`index.html`),
+  and resolve against the built `.html` pages.
+- Each redirect page includes `<meta http-equiv="refresh">`,
+  `<link rel="canonical">` (absolute when `baseUrl` is set, otherwise relative),
+  `location.replace(...)`, and a visible fallback link. Redirect URLs are
+  computed relative to each redirect file's depth, so they work at domain root
+  and under subfolders.
+- A root `_redirects` file (`/old/path /new/page.html 301`) is also written for
+  hosts such as Cloudflare Pages and Netlify.
+- `--check` reports `f2w/redirect-target-missing` if a target does not exist
+  among the built pages, and `f2w/redirect-shadows-page` if a source collides
+  with a real built page.
 
 ## example
 
