@@ -57,7 +57,7 @@ export function stripFrontMatter(raw: string): string {
 }
 
 export function hasReviewFrontMatter(data: FrontMatter): boolean {
-  return Boolean(data.generated_by || data.reviewed_by || data.reviewed_at || data.review_hash);
+  return Boolean(data.generated_by || data.reviewed_by || data.reviewed_at || data.review_hash || data.source_hash);
 }
 
 export function updateFrontMatter(raw: string, updates: Record<string, string>): string {

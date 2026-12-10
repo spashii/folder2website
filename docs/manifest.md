@@ -40,7 +40,8 @@ ignore it.
 | `css` | path (relative to repo root) to an extra CSS file appended verbatim after the generated vars |
 | `dark` | `{ bg, fg, muted, line, accent }`, emitted inside `@media (prefers-color-scheme: dark)`; `dark.bg` also drives the dark `<meta name="theme-color">` |
 | `logo_dark` | alternate logo shown in dark mode (the `icons[]` logo is used in light mode); both assets are copied to the output and switched via `prefers-color-scheme: dark` |
-| `i18n` | translations: `{ defaultLocale, locales: [{ code, label }] }`. See [i18n](#i18n-translations) |
+| `i18n` | translations: `{ defaultLocale, locales: [{ code, label }], strings }`. See [i18n](#i18n-translations) |
+| `review` | staff review: `{ mount }`, the path the staff site lives under (also accepted as top-level `review`). See [review](#review) |
 | `comments` | giscus comments per page (opt-in). See [comments](#comments-giscus) |
 | `redirects` | old-path to target-page redirect map (also accepted as top-level `redirects`). See [redirects](#redirects) |
 | `lint` | custom content lint rules (`forbidden`, `required`) checked during builds and `--check`. See [lint](#lint) |
@@ -73,6 +74,36 @@ with the current language marked (`aria-current="true"`). Each option links to
 the page's translation twin when one exists, or falls back to that locale's home
 page using subfolder-safe relative URLs. The dropdown supports Enter/Space and
 ArrowDown/ArrowUp navigation, Escape, and click-outside to close.
+
+Translations are reviewed on their own and checked against their source page
+by `--check` (missing, out of date, differently structured, still in the source
+language, or linking to source-language pages); see "Translations" in the
+README.
+
+`strings` sets the review status line per locale. English and Dutch are built
+in; a locale with none falls back to English. Keys: `generated`, `notReviewed`,
+`notReviewedByHuman`, `changed`, `changedOn`, `reviewed`, `reviewedOn`,
+`aPerson`, `sourceChanged` (filled in: `{by}`, `{date}`, `{source}`, the source
+language's name), and `months` (twelve short month names).
+
+```json
+"strings": {
+  "nl-NL": { "generated": "Machinaal vertaald" },
+  "de-DE": { "notReviewed": "Noch nicht geprüft", "sourceChanged": "Die Originalseite wurde seit dieser Übersetzung geändert" }
+}
+```
+
+## review
+
+```json
+"review": { "mount": "/_review" }
+```
+
+`mount` is where the serverless staff review lives on the docs host
+(`/_review` by default; `/` gives review a hostname of its own). The build of
+the staff site, its Worker and the deploy workflow all read it from here.
+`--check` reports `f2w/reserved-path` when a page, asset, link or redirect
+source or target falls under it, or when it is set to a path pages already use.
 
 ## comments (giscus)
 

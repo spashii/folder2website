@@ -6,7 +6,8 @@ import { readdirSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 
 export type Severity = "error" | "warn";
-export type Diagnostic = { code: string; severity: Severity; message: string; file: string; line: number; column: number; fix?: { description: string } };
+// items: the full list behind a summary finding (such as every page missing a translation), for --json.
+export type Diagnostic = { code: string; severity: Severity; message: string; file: string; line: number; column: number; fix?: { description: string }; items?: string[] };
 
 export function createDiagnostics() {
   const list: Diagnostic[] = [];
@@ -98,7 +99,9 @@ type CheckedPage = { mdRel: string; raw: string; refs: Ref[]; ids: Set<string> }
 
 // Links are judged from what the renderer produced, so the check never disagrees with the
 // site; the source is only searched to place each finding on a line.
-export function checkLinks(pages: CheckedPage[], exists: (rel: string) => boolean, allMd: string[], report: ReturnType<typeof createDiagnostics>["report"]) {
+// A translation's missing pages are left to f2w/i18n-link, which knows the source-language page
+// to suggest instead.
+export function checkLinks(pages: CheckedPage[], exists: (rel: string) => boolean, allMd: string[], report: ReturnType<typeof createDiagnostics>["report"], isTranslation: (rel: string) => boolean = () => false) {
   const byRel = new Map(pages.map((p) => [p.mdRel, p]));
   for (const p of pages) {
     const seen = new Map<string, number>();
@@ -112,6 +115,7 @@ export function checkLinks(pages: CheckedPage[], exists: (rel: string) => boolea
         continue;
       }
       if (r.kind === "page" && !exists(r.target!)) {
+        if (isTranslation(p.mdRel)) continue;
         const near = suggest(r.target!, allMd);
         const hint = near ? posix.relative(posix.dirname(p.mdRel), near) : "";
         report({ code: "broken-link", severity: "error", file: p.mdRel, ...at, message: `"${path}" does not exist`, ...(hint ? { fix: { description: `did you mean "${hint}"?` } } : {}) });
@@ -167,6 +171,69 @@ export function checkReviews(
         fix: { description: `re-read and run with --mark-reviewed ${p.mdRel} --reviewer "<name>"` },
       });
     }
+  }
+}
+
+// f2w/reserved-path: staff review answers every request under its mount, so nothing the reader
+// site publishes may live there, and no reader page may link into it.
+export function checkReservedPath(
+  opts: {
+    mount: string; // normalized: "/_review", or "" when review has the whole host
+    configured: boolean; // review.mount set in the manifest, rather than the default
+    pages: { mdRel: string; outRel: string; raw: string; body: string; refs: Ref[] }[];
+    redirects: Record<string, string> | null;
+    normalizeSource: (s: string) => string;
+    normalizeTarget: (s: string) => string;
+    base: string | null;
+    manifestFile: string;
+    manifestRaw: string;
+  },
+  report: ReturnType<typeof createDiagnostics>["report"],
+) {
+  const { mount } = opts;
+  if (!mount) return;
+  const rel = mount.slice(1);
+  const under = (p: string) => p === rel || p === rel + ".html" || p.startsWith(rel + "/");
+  const where = `${mount}/`;
+  const manifestAt = (needle: string) => locate(opts.manifestRaw, needle);
+  // A mount set onto pages that exist: one finding on the setting, which is what to change.
+  const taken = opts.pages.filter((p) => under(p.outRel));
+  const takenMd = new Set(taken.map((p) => p.mdRel));
+  if (opts.configured && taken.length) {
+    report({
+      code: "reserved-path", severity: "error", file: opts.manifestFile, ...manifestAt('"mount"'),
+      message: `review.mount "${mount}" is already used by ${taken.length === 1 ? "a page" : `${taken.length} pages`} (${taken.slice(0, 3).map((p) => p.outRel).join(", ")}${taken.length > 3 ? ", ..." : ""}); staff review would hide ${taken.length === 1 ? "it" : "them"} from readers`,
+      fix: { description: 'choose a path no page uses, such as "/_review"' },
+    });
+  } else {
+    for (const p of taken) report({ code: "reserved-path", severity: "error", file: p.mdRel, message: `this page would be published at ${p.outRel}, under ${where}, which is reserved for staff review`, fix: { description: `move it out of ${rel}/` } });
+  }
+  for (const p of opts.pages) {
+    if (under(p.outRel)) continue;
+    const seen = new Map<string, number>();
+    for (const r of p.refs) {
+      if (r.kind === "anchor" || !r.target || !under(r.target)) continue;
+      // Links to pages the mount was set onto are fine; the setting is what is wrong.
+      if (opts.configured && takenMd.has(r.target)) continue;
+      const raw = unescape(r.href);
+      const nth = seen.get(raw) ?? 0; seen.set(raw, nth + 1);
+      report({ code: "reserved-path", severity: "error", file: p.mdRel, ...locate(p.raw, raw, nth), message: `"${raw.split("#")[0]}" is under ${where}, which is reserved for staff review`, fix: { description: `move it out of ${rel}/; readers never reach anything there` } });
+    }
+    // Absolute links (/_review/..., or the full URL) never pass through the local link check.
+    for (const m of p.body.matchAll(/\bhref="([^"]+)"/g)) {
+      const href = unescape(m[1]);
+      const path = opts.base && href.startsWith(opts.base + "/") ? href.slice(opts.base.length) : href;
+      if (!path.startsWith("/") || path.startsWith("//")) continue;
+      const clean = path.split(/[?#]/)[0].replace(/^\/+/, "");
+      if (!under(clean) && clean !== rel + "/") continue;
+      report({ code: "reserved-path", severity: "error", file: p.mdRel, ...locate(p.raw, href), message: `links to "${href}", the staff review path; the public site never links there`, fix: { description: "remove the link" } });
+    }
+  }
+  for (const [from, to] of Object.entries(opts.redirects ?? {})) {
+    if (typeof to !== "string") continue;
+    const at = manifestAt(JSON.stringify(from));
+    if (under(opts.normalizeSource(from))) report({ code: "reserved-path", severity: "error", file: opts.manifestFile, ...at, message: `redirect "${from}" starts under ${where}, which staff review answers, so it would never run`, fix: { description: "remove this redirect" } });
+    if (under(opts.normalizeTarget(to))) report({ code: "reserved-path", severity: "error", file: opts.manifestFile, ...at, message: `redirect "${from}" sends readers to "${to}", under ${where}, the staff review path`, fix: { description: "point it at a public page" } });
   }
 }
 

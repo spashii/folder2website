@@ -43,7 +43,7 @@ beforeAll(async () => {
   });
   for (const s of [proc.stdout, proc.stderr] as ReadableStream[]) (async () => { for await (const c of s) output += new TextDecoder().decode(c); })();
   for (let i = 0; i < 240; i++) {
-    try { if ((await fetch(base + "/review/healthz")).ok) return; } catch {}
+    try { if ((await fetch(base + "/_review/healthz")).ok) return; } catch {}
     if (proc.exitCode !== null) break;
     await Bun.sleep(250);
   }
@@ -73,13 +73,13 @@ test("wrangler dev: reader open, staff behind sign-in, a tap commits to the revi
   expect(reader.status).toBe(200);
   expect(await reader.text()).toContain("Not reviewed by a human yet");
 
-  const gated = await fetch(base + "/review/access.html", { redirect: "manual" });
+  const gated = await fetch(base + "/_review/access.html", { redirect: "manual" });
   expect(gated.status).toBe(302);
-  expect(gated.headers.get("location")).toBe("/review/auth/login?next=%2Freview%2Faccess.html");
+  expect(gated.headers.get("location")).toBe("/_review/auth/login?next=%2F_review%2Faccess.html");
 
-  const begin = await fetch(base + "/review/auth/login?next=%2Freview%2Faccess.html", { redirect: "manual" });
+  const begin = await fetch(base + "/_review/auth/login?next=%2F_review%2Faccess.html", { redirect: "manual" });
   const state = new URL(begin.headers.get("location")!).searchParams.get("state")!;
-  const back = await fetch(`${base}/review/auth/callback?code=code-riley&state=${state}`, { redirect: "manual", headers: { cookie: `f2w_oauth=${setCookie(begin, "f2w_oauth")}` } });
+  const back = await fetch(`${base}/_review/auth/callback?code=code-riley&state=${state}`, { redirect: "manual", headers: { cookie: `f2w_oauth=${setCookie(begin, "f2w_oauth")}` } });
   expect(back.status).toBe(302);
   const cookie = `f2w_session=${setCookie(back, "f2w_session")}`;
 
@@ -90,7 +90,7 @@ test("wrangler dev: reader open, staff behind sign-in, a tap commits to the revi
   const form = html.match(/<form class="review-mark"[\s\S]*?<\/form>/)![0];
   const field = (n: string) => form.match(new RegExp(`name="${n}" value="([^"]*)"`))![1];
 
-  const res = await fetch(base + "/review/__review/mark", {
+  const res = await fetch(base + "/_review/__review/mark", {
     method: "POST", redirect: "manual",
     headers: { cookie, accept: "application/json", "content-type": "application/x-www-form-urlencoded", origin: base },
     body: new URLSearchParams({ csrf: field("csrf"), file: field("file"), hash: field("hash"), back: field("back") }),

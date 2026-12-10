@@ -62,6 +62,11 @@ GITHUB_TOKEN=github_pat_... bunx github:spashii/folder2website#main owner/repo
   `all` marks every page.
 - `--reviewer <name>`: the name stored with a mark. Default: `git config
   user.name`, then `$USER`.
+- `--mark-translated <file.md>`: record in a translation's front matter
+  (`source_hash`) the version of its source page it was made from, so it reads
+  out of date once that page changes. Name a translation, or a source page for
+  all its translations. Repeatable. `all` marks every translation. See
+  [Translations](#translations).
 - `--review-server`: serve a folder built by `review-build.ts` as a local
   preview of the serverless staff review. Configured by environment variables.
   See [Serverless staff review](#serverless-staff-review).
@@ -110,14 +115,19 @@ README.md:6:10  error  f2w/broken-link
 
 Errors: `broken-link`, `broken-anchor` (only H2 and H3 headings get anchors),
 `missing-asset`, `plantuml-failed`, `sidebar-entry`, `redirect-target-missing`,
-`redirect-shadows-page`. Warnings: `outside-folder`,
+`redirect-shadows-page`, `reserved-path` (a page, asset, link or redirect under
+the staff review path, `/_review/` by default; see
+[Serverless staff review](#serverless-staff-review)), and for translations
+`i18n-link` and `i18n-switch`. Warnings: `outside-folder`,
 `unlinked-file` (a markdown file no page links to; folders starting with `_`
 or `.` are skipped), `single-h1`, `heading-hierarchy`, `code-block-lang`, and
 (when review tracking is active) `unreviewed` and `changed-since-review`
 (promoted to errors with `--require-review`). Custom content lint rules
 (`lint/<id>`, `lint/forbidden`, `lint/required`) can be configured in
 `manifest.json` or via `--lint-config <path>`; see
-[`docs/manifest.md`](docs/manifest.md#lint).
+[`docs/manifest.md`](docs/manifest.md#lint). Translation warnings
+(`i18n-missing`, `i18n-stale`, `i18n-structure`, `i18n-untranslated`) are
+described under [Translations](#translations).
 
 The JSON is `{ version, summary, diagnostics }`, plus `review` with
 `--review`, so an agent can fix the findings and run it again.
@@ -169,6 +179,53 @@ bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer "Alex D
 bunx github:spashii/folder2website#main . --check --require-review
 ```
 
+### Translations
+
+A translation (`page.nl-NL.md` beside `page.md`, see
+[`docs/manifest.md`](docs/manifest.md#i18n-translations)) is reviewed on its
+own, by someone who reads that language. Its front matter carries the usual
+`reviewed_by`, `reviewed_at` and `review_hash`, plus `source_hash`: the
+fingerprint of the source page it was translated from. `--mark-translated`
+writes `source_hash` when a translation is made or updated; `--mark-reviewed`
+on a translation writes it too, because reviewing vouches for the translation
+against the source page as it is now.
+
+A translation is not reviewed, reviewed, or changed since review, like any
+page, and is **out of date** when its source page changed after `source_hash`
+was recorded. Readers of an out-of-date page see
+`Automatically generated · The English page has changed since this
+translation`, in the page's language when the manifest has strings for it
+(English and Dutch are built in; see
+[`docs/manifest.md`](docs/manifest.md#i18n-translations)). Staff see progress
+per language on the home page (`Dutch: 3 of 19 reviewed, 2 out of date · 78
+pages not translated`) and, for each out-of-date page, what changed in the
+source since. In the serverless staff review, Mark reviewed works on
+translations too and records the source page's fingerprint; it refuses the mark
+if the source changed since the page was opened.
+
+`--check` compares each translation with its source page:
+
+- `i18n-missing` (warning): pages with no translation, one line per language;
+  `--json` lists them in the finding's `items`.
+- `i18n-stale` (warning): the source page changed since `source_hash`.
+- `i18n-structure` (warning): a different number of H2 or H3 headings, images,
+  tables, code blocks or links than the source page.
+- `i18n-link` (error): a link to a source-language page that has a translation
+  in this language, or to a page that does not exist.
+- `i18n-untranslated` (warning): most of the prose is still in the source
+  language. It counts common function words (the, and, of; de, het, een)
+  outside code, link targets and HTML, and warns when at least 20 are found and
+  the source language's are as many as the translation's. English and Dutch
+  are judged; other languages are skipped.
+- `i18n-switch` (error): a language switcher option that lands on no page in
+  its language, such as a locale with no home page, or a default locale missing
+  from `i18n.locales`.
+
+```sh
+bunx github:spashii/folder2website#main . --mark-translated guide.nl-NL.md
+bunx github:spashii/folder2website#main . --mark-reviewed guide.nl-NL.md --reviewer "Robin Vos"
+```
+
 ## Serverless staff review
 
 Readers get the published site with the quiet status line. Staff get a
@@ -177,7 +234,7 @@ signed-in copy of the `--review` view where every new or changed page has a
 keep up:
 
 - `/` is the reader site (`--review-status`), open to anyone.
-- `/review/` is the staff site (`--review`). Every request needs a GitHub
+- `/_review/` is the staff site (`--review`). Every request needs a GitHub
   sign-in, and only people with write access to the docs repo (and, when
   `F2W_REVIEW_ORG` is set, members of that org) get in. Access is checked again
   every ten minutes and before each mark.
@@ -196,8 +253,13 @@ keep up:
 - A changed page shows what changed since its review, using the reviewed text
   from the file's history.
 
-Set `F2W_REVIEW_MOUNT` (`MOUNT` in the workflow) to `/` to run review on a
-hostname of its own, with no reader site.
+The staff path is `review.mount` in the docs' `manifest.json` (`/_review` by
+default). Folders starting with `_` are never part of the site, so no ordinary
+page can take it; `--check` reports `reserved-path` if a page, asset, link or
+redirect falls under it, or if the mount is set to a path pages already use.
+The reader site never links to it. `review-build.ts` reads the setting and
+passes it to the Worker as `F2W_REVIEW_MOUNT`; `--mount` overrides it. Set it
+to `/` to run review on a hostname of its own, with no reader site.
 
 ### Setup
 
@@ -207,8 +269,8 @@ For docs in `acme/handbook` under `docs/`, served at `https://docs.example.com`.
    Apps → New OAuth App.
    - Homepage URL: `https://docs.example.com`
    - Authorization callback URL:
-     `https://docs.example.com/review/auth/callback`
-     (with `MOUNT: /`, `https://<host>/auth/callback`)
+     `https://docs.example.com/_review/auth/callback`
+     (with `review.mount` set to `/`, `https://<host>/auth/callback`)
    - Keep the Client ID. Generate a client secret and keep it for step 5.
 2. **Cloudflare API token.** My Profile → API Tokens → Create Token → Create
    Custom Token.
@@ -234,7 +296,7 @@ For docs in `acme/handbook` under `docs/`, served at `https://docs.example.com`.
 
    `GITHUB_CLIENT_SECRET` is the OAuth app's secret. `SESSION_SECRET` is 32 or
    more random characters (`openssl rand -hex 32`); it seals the session
-   cookie. Until both are set, `/review/` says review is not set up and the
+   cookie. Until both are set, `/_review/` says review is not set up and the
    reader site works as usual.
 6. **Domain.** The Worker → Settings → Domains & Routes → Add → Custom
    domain → `docs.example.com`. Cloudflare makes the DNS record and
@@ -258,13 +320,14 @@ The app asks for the `public_repo` scope (plus `read:org` when
 the reviewer. That scope cannot reach the reviewer's private repos. For docs in
 a private repo, set `F2W_REVIEW_PRIVATE=1` to ask for the full `repo` scope.
 Sessions last eight hours and hold the token sealed (AES-GCM) in an
-`HttpOnly`, `Secure`, `SameSite=Lax` cookie scoped to `/review`; nothing is
+`HttpOnly`, `Secure`, `SameSite=Lax` cookie scoped to `/_review`; nothing is
 stored on Cloudflare.
 
 ### Local preview
 
 `review-build.ts` builds what the Worker serves; `--review-server` serves it
-with the same handler in Bun, configured by the same variables:
+with the same handler in Bun, configured by the same variables (set
+`F2W_REVIEW_MOUNT` when the manifest moves the mount):
 
 ```sh
 bun review-build.ts --reader docs --staff docs --out /tmp/docs-site --worker acme-docs
@@ -275,7 +338,7 @@ GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... SESSION_SECRET=... F2W_REVIEW_REPO
 Or run the real Worker on workerd with
 `npx wrangler dev --local --config /tmp/docs-site.wrangler.json`, with the two
 secrets in a `.dev.vars` file beside it. A separate OAuth app whose callback is
-`http://localhost:8080/review/auth/callback` keeps local sign-ins apart from the
+`http://localhost:8080/_review/auth/callback` keeps local sign-ins apart from the
 live one. PlantUML diagrams show their source in the staff view unless the
 build has a renderer (see Rendering).
 
