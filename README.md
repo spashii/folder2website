@@ -316,7 +316,10 @@ build has a renderer (see Rendering).
 
 - Breadcrumbs from the link graph, collapsing the middle when deep.
 - Right-side "On this page" navigation on wide screens for pages with two or
-  more H2/H3 headings, with scroll-spy highlighting of the active section.
+  more H2/H3 headings, with scroll-spy highlighting of the active section. It
+  shows only where wide tables, galleries and diagrams still get their full
+  width beside it (1296px wide, 1568px with the sidebar open); narrower, the
+  inline contents box at the top of the page takes its place.
 - Light/dark theme that follows the OS, with an alternate dark logo
   (`readme_site.logo_dark`).
 - Site search from a top-right icon, built on

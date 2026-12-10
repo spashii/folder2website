@@ -133,14 +133,15 @@ test("omits On this page nav on pages with 0 or 1 H2/H3 headings", async () => {
   expect(plainHtml).not.toContain('<div class="page-layout">');
 });
 
-test("ships sticky positioning, indentation, active styling, table coexistence, and narrow-screen hide CSS", async () => {
+test("ships fixed positioning, indentation, active styling, and narrow-screen hide CSS", async () => {
   const html = await Bun.file(join(outDir, "handbook.html")).text();
-  expect(html).toContain("position: sticky;");
+  expect(html).toContain("position: fixed;");
   expect(html).toContain("overflow-y: auto;");
   expect(html).toContain(".on-this-page li.lvl3 a { padding-left: 24px;");
   expect(html).toContain(".on-this-page a.active,");
   expect(html).toContain('.on-this-page a[aria-current="location"]');
   expect(html).toContain("color: var(--accent);");
-  expect(html).toContain("body.has-otp .table-wrap");
-  expect(html).toMatch(/@media \(max-width: 1180px\)\s*\{[\s\S]*?\.on-this-page\s*\{\s*display:\s*none;\s*\}/);
+  // hidden unless a breakpoint shows it; the spill geometry is checked in layout-outline.test.ts
+  expect(html).toMatch(/\.on-this-page \{\s*display: none;/);
+  expect(html).toContain("html:not(.sb-open) body.has-otp { padding-right: var(--otp-w); }");
 });
