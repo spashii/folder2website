@@ -440,23 +440,23 @@ body.graph-open-body { overflow: hidden; }
 .review-queue ul { margin: 0; }
 .rq-why { color: var(--muted); font-size: .85em; }
 
-/* right-side "On this page" navigation: sticky alongside the reading column on wide screens */
+/* right-side "On this page" outline, pinned to the right edge on wide screens. The page reserves its width
+   as body padding, the same way the sidebar rail does on the left, so the reading column stays centred in the
+   space between the two and tables, galleries and diagrams keep their full spill centred on it.
+   It shows only where that full spill (1040px + 16px each side) fits beside it, which is 1296px with the
+   sidebar closed and 1568px (plus the 272px rail) with it open; narrower, the inline table of contents
+   comes back and the page is exactly the one without an outline. Change these together with --otp-w,
+   --sb-w and the 1040px spill width. */
 :root { --otp-w: 224px; }
-.page-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, var(--width)) minmax(var(--otp-w), 1fr);
-  align-items: start;
-}
-.page-layout > .wrap { grid-column: 2; width: 100%; margin: 0; }
 .on-this-page {
-  grid-column: 3;
-  position: sticky;
-  top: 84px;
-  max-height: calc(100vh - 108px);
+  display: none;
+  position: fixed;
+  top: 88px;
+  right: 0;
+  z-index: 20;
+  width: var(--otp-w);
+  max-height: calc(100vh - 112px);
   overflow-y: auto;
-  width: 100%;
-  max-width: var(--otp-w);
-  margin: 88px 0 32px;
   padding: 4px 16px 24px 20px;
   font-size: 13.5px;
   line-height: 1.45;
@@ -496,20 +496,26 @@ body.graph-open-body { overflow: hidden; }
   border-left-color: var(--accent);
   font-weight: 600;
 }
-@media (min-width: 1181px) {
-  body.has-otp details.toc { display: none; }
-  body.has-otp .table-wrap,
-  body.has-otp .shots,
-  body.has-otp pre.mermaid:not(.failed) {
-    width: 100%;
-    margin-left: 0;
-    margin-right: 0;
-    transform: none;
-  }
+/* the outline and the inline contents trade places on the sidebar's clock, so toggling the rail between
+   1296px and 1568px glides instead of popping */
+@media (min-width: 1200px) {
+  body { transition: padding-left var(--sb-t) var(--sb-ease), padding-right var(--sb-t) var(--sb-ease); }
+  .on-this-page { opacity: 0; visibility: hidden; transition: opacity var(--sb-t) var(--sb-ease), visibility var(--sb-t); }
+  .has-otp details.toc { interpolate-size: allow-keywords;
+    transition: height var(--sb-t) var(--sb-ease), margin var(--sb-t) var(--sb-ease), padding var(--sb-t) var(--sb-ease),
+      border-width var(--sb-t) var(--sb-ease), opacity var(--sb-t) var(--sb-ease), visibility var(--sb-t); }
+  .shots { transition: width var(--sb-t) var(--sb-ease); }
+  .sb-open .shots { width: min(1040px, calc(100vw - var(--sb-w) - 32px)); }
 }
-@media (max-width: 1180px) {
-  .page-layout { display: block; }
-  .page-layout > .wrap { margin: 0 auto; }
-  .on-this-page { display: none; }
+@media (min-width: 1296px) {
+  .on-this-page { display: block; }
+  html:not(.sb-open) body.has-otp { padding-right: var(--otp-w); }
+  html:not(.sb-open) .has-otp .on-this-page { opacity: 1; visibility: visible; }
+  html:not(.sb-open) .has-otp details.toc { height: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; border-width: 0; opacity: 0; visibility: hidden; overflow: hidden; }
+}
+@media (min-width: 1568px) {
+  body.has-otp { padding-right: var(--otp-w); }
+  .has-otp .on-this-page { opacity: 1; visibility: visible; }
+  .has-otp details.toc { height: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; border-width: 0; opacity: 0; visibility: hidden; overflow: hidden; }
 }
 @media print { .on-this-page { display: none; } }
