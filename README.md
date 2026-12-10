@@ -194,6 +194,8 @@ bunx github:spashii/folder2website#main . --check --require-review
 ## Navigate & explore
 
 - Breadcrumbs from the link graph, collapsing the middle when deep.
+- Right-side "On this page" navigation on wide screens for pages with two or
+  more H2/H3 headings, with scroll-spy highlighting of the active section.
 - Light/dark theme that follows the OS, with an alternate dark logo.
 - Site search from a top-right icon, built on
   [MiniSearch](https://github.com/lucaong/minisearch). Results support keyboard

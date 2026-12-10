@@ -421,7 +421,14 @@ function enrichHeadings(body) {
   const tocHtml = toc.length >= 3
     ? `<details class="toc"><summary>On this page</summary><ul>${toc.map((t) => `<li class="lvl${t.lvl}"><a href="#${t.id}">${esc(t.text)}</a></li>`).join("")}</ul></details>`
     : "";
-  return { body: tocHtml && body.includes("</h1>") ? body.replace("</h1>", "</h1>\n" + tocHtml) : tocHtml + body };
+  return { body: tocHtml && body.includes("</h1>") ? body.replace("</h1>", "</h1>\n" + tocHtml) : tocHtml + body, headings: toc };
+}
+
+const decodeHtml = (s) => s.replace(/&(?:amp|lt|gt|quot|#39|#x27);/g, (m) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&#x27;": "'" })[m]);
+function onThisPageHtml(headings) {
+  if (!Array.isArray(headings) || headings.length < 2) return "";
+  const items = headings.map((h) => `<li class="lvl${h.lvl}"><a href="#${esc(h.id)}">${esc(decodeHtml(h.text))}</a></li>`).join("");
+  return `<aside class="on-this-page" aria-label="On this page"><p class="otp-title">On this page</p><nav><ul>${items}</ul></nav></aside>`;
 }
 
 const standaloneMarkdownHref = (block) => block.match(/^\[[^\]]+\]\(([^\s)]+)(?:\s+["'][^"']*["'])?\)$/s)?.[1] || "";
@@ -457,7 +464,8 @@ async function renderMd(src, mdRel, queue, seen, assets) {
     `<div class="${(imgs.match(/<img/g) || []).length > 3 ? "shots" : "imgrow"}">${imgs}</div>`);
   body = markStandaloneActionLinks(body);
   body = body.replace(/<p\b((?![^>]*\bactions\b)[^>]*)>/, (_m, attrs) => `<p${addHtmlClass(attrs, "tagline")}>`);
-  ({ body } = enrichHeadings(body));
+  let headings;
+  ({ body, headings } = enrichHeadings(body));
 
   // refs: every local link and image as rendered, for the link check
   const refs = [];
@@ -480,7 +488,7 @@ async function renderMd(src, mdRel, queue, seen, assets) {
   });
   const ids = new Set([...body.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
   lintMarkdown(raw, mdRel, diag.report);
-  return { title, tagline, body, src, raw, fm, refs, ids, outLinks, hasMermaid: body.includes('<pre class="mermaid">') };
+  return { title, tagline, body, headings, src, raw, fm, refs, ids, outLinks, hasMermaid: body.includes('<pre class="mermaid">') };
 }
 
 function authorHtml(commit) {
@@ -565,8 +573,9 @@ function reviewQueue(pages) {
 const afterTitle = (body, html) => body.includes("</h1>") ? body.replace("</h1>", `</h1>\n${html}`) : html + body;
 const afterTagline = (body, html) => { const m = body.match(/<p class="tagline">[\s\S]*?<\/p>/); return m ? body.replace(m[0], m[0] + "\n" + html) : afterTitle(body, html); };
 
-function pageHtml({ title, tagline, body, theme, extraCss, depth, og, canonical, isIndex, siteTitle, logo, logoDark, editUrl, updated, created, twin, themeColor, themeColorDark, hasManifest, lang, langSwitch, hreflang, nav, isHome, graphJson, relatedPages, outRel, comments, hasMermaid, showGeneratorAttribution, showFooterActions, showRelatedPages, showCommitInfo, sidebar, review, jsonLd }) {
+function pageHtml({ title, tagline, body, headings, theme, extraCss, depth, og, canonical, isIndex, siteTitle, logo, logoDark, editUrl, updated, created, twin, themeColor, themeColorDark, hasManifest, lang, langSwitch, hreflang, nav, isHome, graphJson, relatedPages, outRel, comments, hasMermaid, showGeneratorAttribution, showFooterActions, showRelatedPages, showCommitInfo, sidebar, review, jsonLd }) {
   const prefix = "../".repeat(depth);
+  const onThisPage = onThisPageHtml(headings);
   // @import only works at the top of a stylesheet; custom CSS lands after the theme, so hoist its imports (web fonts) first.
   const imports = [];
   const rules = (theme.replace(/url\("fonts\//g, `url("${prefix}fonts/`) + (extraCss || "")).replace(/@import\s+(?:url\((?:"[^"]*"|'[^']*'|[^)]*)\)|"[^"]*"|'[^']*')[^;]*;/g, (m) => { imports.push(m); return ""; });
@@ -1098,6 +1107,49 @@ for (const p of document.querySelectorAll("pre.shiki")) {
   for (const t of sb.querySelectorAll(".sb-twist, .sb-head")) t.onclick = () => { const open = (t.closest(".sb-row") || t).nextElementSibling.classList.toggle("open"); t.setAttribute("aria-expanded", String(open)); };
   addEventListener("pagehide", () => { try { sessionStorage.setItem("f2w.sb", JSON.stringify({ top: sb.scrollTop, closed: [...sb.querySelectorAll('.sb-head[aria-expanded="false"]')].map((h) => h.textContent) })); } catch (e) {} });
 })();
+(() => {
+  // Right-side "On this page" scroll spy: highlight the heading currently in view.
+  const nav = document.querySelector(".on-this-page");
+  if (!nav) return;
+  const items = [...nav.querySelectorAll('a[href^="#"]')]
+    .map((a) => ({ a, el: document.getElementById(a.getAttribute("href").slice(1)) }))
+    .filter((x) => x.el);
+  if (!items.length) return;
+  let current = null, pending = false;
+  const setActive = (id) => {
+    if (id === current) return;
+    current = id;
+    for (const { a, el } of items) {
+      const on = el.id === id;
+      a.classList.toggle("active", on);
+      if (on) a.setAttribute("aria-current", "location");
+      else a.removeAttribute("aria-current");
+    }
+  };
+  const update = () => {
+    pending = false;
+    const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+    if (atBottom && items[0].el.getBoundingClientRect().top < window.innerHeight) {
+      setActive(items[items.length - 1].el.id);
+      return;
+    }
+    let active = items[0].el.id;
+    for (const { el } of items) {
+      if (el.getBoundingClientRect().top <= 120) active = el.id;
+      else break;
+    }
+    setActive(active);
+  };
+  const schedule = () => { if (!pending) { pending = true; requestAnimationFrame(update); } };
+  if (typeof IntersectionObserver !== "undefined") {
+    const io = new IntersectionObserver(schedule, { rootMargin: "0px 0px -75% 0px" });
+    for (const { el } of items) io.observe(el);
+  }
+  addEventListener("scroll", schedule, { passive: true });
+  addEventListener("resize", schedule, { passive: true });
+  addEventListener("hashchange", schedule);
+  update();
+})();
 </script>`;
   return `<!DOCTYPE html>
 <html lang="${esc(lang || "en")}">
@@ -1115,11 +1167,16 @@ ${css}
     </style>${sidebar ? `
     <script>try{if(matchMedia("(min-width: 1200px)").matches&&localStorage.getItem("f2w.sidebar")!=="closed")document.documentElement.classList.add("sb-open")}catch(e){}</script>` : ""}
   </head>
-  <body>
+  <body${onThisPage ? ' class="has-otp"' : ""}>
     ${sidebar ? `<button type="button" class="ds-toggle sb-toggle" aria-label="Pages" title="Pages" aria-controls="sidebar" aria-expanded="false"><svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><line x1="2" y1="4" x2="14" y2="4"/><line x1="2" y1="8" x2="14" y2="8"/><line x1="2" y1="12" x2="14" y2="12"/></svg></button><div class="sb-backdrop"></div>${sidebar}` : ""}
-    <main class="wrap">
+    ${onThisPage ? `<div class="page-layout">
+      <main class="wrap">
+        ${topRight}${home}${heroLogo}${body}${localGraph}${commentsHtml}${meta}
+      </main>
+      ${onThisPage}
+    </div>` : `<main class="wrap">
       ${topRight}${home}${heroLogo}${body}${localGraph}${commentsHtml}${meta}
-    </main>
+    </main>`}
     ${searchPanel}
     ${graphModal}
     <script src="${prefix}d3-force.js"></script>
