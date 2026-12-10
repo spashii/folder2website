@@ -39,7 +39,7 @@ ignore it.
 | `baseUrl` | fallback for the `--base-url` CLI flag when it's omitted (the flag wins if both are set) |
 | `css` | path (relative to repo root) to an extra CSS file appended verbatim after the generated vars |
 | `dark` | `{ bg, fg, muted, line, accent }`, emitted inside `@media (prefers-color-scheme: dark)`; `dark.bg` also drives the dark `<meta name="theme-color">` |
-| `logo_dark` | alternate logo shown in dark mode (the `icons[]` logo is used in light mode) |
+| `logo_dark` | alternate logo shown in dark mode (the `icons[]` logo is used in light mode); both assets are copied to the output and switched via `prefers-color-scheme: dark` |
 | `i18n` | translations: `{ defaultLocale, locales: [{ code, label }] }`. See [i18n](#i18n-translations) |
 | `comments` | giscus comments per page (opt-in). See [comments](#comments-giscus) |
 
@@ -51,20 +51,26 @@ block) lives under `readme_site`.
 
 `page.md` is the default locale; `page.<code>.md` next to it is a translation
 (e.g. `guide.md` and `guide.nl-NL.md`). folder2website pairs them automatically,
-renders a small language switcher in the top-right, and emits `<link rel="alternate" hreflang>` between the twins.
+renders a keyboard-accessible language switcher dropdown in the top-right
+whenever more than one locale is configured, and emits `<link rel="alternate"
+hreflang>` between the twins.
 
 ```json
 "i18n": {
   "defaultLocale": "en-UK",
   "locales": [
-    { "code": "en-UK", "label": "EN" },
-    { "code": "nl-NL", "label": "NL" }
+    { "code": "en-UK", "label": "English" },
+    { "code": "nl-NL", "label": "Nederlands" }
   ]
 }
 ```
 
-`code` is used for the file suffix and the `hreflang`; `label` is the switcher
-button text. Pages with no twin simply show one language.
+`code` is used for the file suffix and `hreflang`; `label` is displayed in the
+dropdown trigger and menu. Every configured locale is listed in the dropdown,
+with the current language marked (`aria-current="true"`). Each option links to
+the page's translation twin when one exists, or falls back to that locale's home
+page using subfolder-safe relative URLs. The dropdown supports Enter/Space and
+ArrowDown/ArrowUp navigation, Escape, and click-outside to close.
 
 ## comments (giscus)
 

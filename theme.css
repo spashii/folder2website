@@ -27,7 +27,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 .wrap { max-width: var(--width); margin: 0 auto; padding: 88px 24px 56px; }
-.logo { width: 84px; height: auto; }
+.logo { width: auto; height: auto; max-width: min(240px, 100%); max-height: 84px; object-fit: contain; }
 /* spacing scales with hierarchy: header zone (title+lede) owns the most space,
    then section (h2) < subsection (h3); each heading hugs the content directly
    below it (small bottom margin = proximity to what it labels) */
@@ -142,11 +142,12 @@ h2:hover .anchor, h3:hover .anchor, .anchor:focus { opacity: 1; }
 /* subpage nav + git footer */
 .home { display: inline-block; margin-bottom: 28px; color: var(--accent); text-decoration: none; }
 /* logomark light/dark swap (folder2website logo_dark enhancement) */
-/* scoped to .wrap img.* so it beats the `.wrap img { display:block }` base rule */
-.wrap img.logo-on-dark { display: none; }
+/* scoped to .wrap img.* as well so it beats the `.wrap img { display:block }` base rule */
+.logo-on-light, .wrap img.logo-on-light { display: block; }
+.logo-on-dark, .wrap img.logo-on-dark { display: none; }
 @media (prefers-color-scheme: dark) {
-  .wrap img.logo-on-light { display: none; }
-  .wrap img.logo-on-dark { display: block; }
+  .logo-on-light, .wrap img.logo-on-light { display: none; }
+  .logo-on-dark, .wrap img.logo-on-dark { display: block; }
 }
 /* breadcrumb trail (folder2website i18n/nav enhancement) */
 /* one line, allowed to spill past the narrow text column (like .table-wrap); only scrolls if it would leave the viewport */
@@ -222,25 +223,39 @@ pre.shiki:hover .copy-code, .copy-code:focus { opacity: 1; }
 .ds-toggle svg { width: 21px; height: 21px; }
 .ds-toggle:hover, .ds-toggle:focus-visible { color: var(--accent); }
 .ds-toggle:focus, .ds-toggle:focus-visible { outline: none; }
-/* --- i18n language switcher (folder2website i18n enhancement) --- */
-.langswitch {
-  display: inline-flex; gap: 2px; padding: 3px;
-  background: var(--bg); border: 1px solid var(--line);
-  border-radius: 999px; font-size: 13px; line-height: 1;
-  box-shadow: 0 1px 2px hsla(120, 2%, 16%, .08);
+/* --- i18n language switcher dropdown (folder2website i18n enhancement) --- */
+.langswitch { position: relative; display: inline-flex; align-items: center; }
+.langswitch-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line);
+  border-radius: 999px; font: inherit; font-size: 13px; line-height: 1.2;
+  cursor: pointer; white-space: nowrap;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 10%, transparent);
 }
-.langswitch .lang {
-  display: inline-block; padding: 5px 11px; border-radius: 999px;
-  color: var(--fg); text-decoration: none; opacity: .68; white-space: nowrap;
+.langswitch-btn:hover, .langswitch-btn:focus-visible { border-color: var(--accent); color: var(--accent); }
+.langswitch-chevron { flex: 0 0 auto; transition: transform .15s ease; }
+.langswitch-btn[aria-expanded="true"] .langswitch-chevron { transform: rotate(180deg); }
+.langswitch-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 60;
+  min-width: 140px; margin: 0; padding: 5px; list-style: none;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--fg) 16%, transparent);
 }
-.langswitch a.lang:hover { opacity: 1; }
-.langswitch .lang.current {
-  background: var(--accent); color: var(--bg); opacity: 1; font-weight: 500; cursor: default;
+.langswitch-menu[hidden] { display: none; }
+.langswitch-menu li { padding: 0; }
+.langswitch-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 7px 10px; border-radius: 8px; color: var(--fg); text-decoration: none;
+  font-size: 13.5px; line-height: 1.3; white-space: nowrap;
 }
+.langswitch-item:hover, .langswitch-item:focus-visible {
+  background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); outline: none;
+}
+.langswitch-item.current { font-weight: 600; color: var(--accent); }
+.langswitch-check { font-size: 12px; color: var(--accent); min-width: 1em; text-align: right; }
 @media (max-width: 720px) {
   .topbar { top: 8px; right: 8px; }
-  .langswitch { font-size: 12px; }
-  .langswitch .lang { padding: 4px 9px; }
+  .langswitch-btn { font-size: 12px; padding: 5px 10px; }
 }
 @media print { .topbar { display: none; } }
 

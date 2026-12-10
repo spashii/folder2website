@@ -157,11 +157,12 @@ bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer Sameer
 ## Navigate & explore
 
 - Breadcrumbs from the link graph, collapsing the middle when deep.
-- Light/dark theme that follows the OS, with an alternate dark logo.
+- Light/dark theme that follows the OS, with an alternate dark logo
+  (`readme_site.logo_dark`).
 - Site search from a top-right icon, built on
   [MiniSearch](https://github.com/lucaong/minisearch). Results support keyboard
-  navigation and links to matching sections. The output includes the index as
-  `search-index.json`.
+  navigation and links to matching sections. The output includes a pre-built
+  index as `search-index.json` for instant loading.
 - Knowledge graph from a top-right icon, built on
   [d3-force](https://github.com/d3/d3-force). Pages keep one stable layout.
   Selecting a page highlights its links without rearranging the graph. The
@@ -170,7 +171,8 @@ bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer Sameer
 - A grouped "Related pages" list on each page. It can open the graph focused
   on the current page. Use `--hide-related-pages` when the source already has
   its own related-links section.
-- Optional language switcher. See [`docs/manifest.md`](docs/manifest.md).
+- Optional keyboard-accessible language switcher dropdown in the top bar when
+  multiple locales are configured. See [`docs/manifest.md`](docs/manifest.md).
 - Optional giscus comments. See [`docs/manifest.md`](docs/manifest.md).
 
 d3-force and MiniSearch are vendored under `vendor/` (see `vendor/README.md`) and

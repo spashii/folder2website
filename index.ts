@@ -130,6 +130,20 @@ function docHeadingsAnchored(src) {
   });
   return out;
 }
+// Shared MiniSearch options used both at build time (pre-indexing) and in the browser (loadJSON).
+const SEARCH_OPTS = {
+  fields: ["t", "k", "x"],
+  storeFields: ["t", "d", "s", "id", "h", "x"],
+  searchOptions: { boost: { t: 5, k: 3, x: 1 }, prefix: true, fuzzy: 0.2, combineWith: "AND" },
+};
+let cachedMiniSearch = null;
+async function loadMiniSearch() {
+  if (cachedMiniSearch) return cachedMiniSearch;
+  const code = await readText(join(here, "vendor", "minisearch.min.js"));
+  const mod = { exports: {} };
+  new Function("module", "exports", code)(mod, mod.exports);
+  return cachedMiniSearch = mod.exports.default || mod.exports;
+}
 // --- llms.txt (llmstxt.org): H1, blockquote summary, then H2 file lists of `- [name](url): notes`.
 // Links point at the markdown twins. Without a base URL they stay relative to the site root, so
 // the files are still written for sites served from a subpath or straight from disk.
@@ -387,6 +401,13 @@ function pickIcon(icons) {
   if (svg) return svg.src;
   return [...icons].sort((a, b) => (parseInt(b.sizes) || 0) - (parseInt(a.sizes) || 0))[0]?.src || null;
 }
+const isExternalUrl = (p) => /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(p || "");
+function normalizeAssetPath(p) {
+  if (!p || typeof p !== "string") return null;
+  if (isExternalUrl(p)) return p;
+  const clean = posix.normalize(p.replace(/^\/+/, ""));
+  return !clean || clean === "." || clean.startsWith("..") ? null : clean;
+}
 const cssVar = (k, v) => `--${k}:${k === "font" && /\s/.test(v) && !/['"]/.test(v) ? `"${v}"` : v};`;
 async function manifestCss(manifest, ext, root) {
   const decls = (o) => Object.entries(o).filter(([, v]) => v).map(([k, v]) => cssVar(k, v)).join("");
@@ -572,10 +593,10 @@ function pageHtml({ title, tagline, body, theme, extraCss, depth, og, canonical,
   const imports = [];
   const rules = (theme.replace(/url\("fonts\//g, `url("${prefix}fonts/`) + (extraCss || "")).replace(/@import\s+(?:url\((?:"[^"]*"|'[^']*'|[^)]*)\)|"[^"]*"|'[^']*')[^;]*;/g, (m) => { imports.push(m); return ""; });
   const css = imports.join("") + rules;
-  const favicon = logo;
-  const iconType = (p) => p.endsWith(".svg") ? ' type="image/svg+xml"' : "";
+  const favicon = logo || logoDark;
+  const iconType = (p) => /\.svg(\?|$)/i.test(p || "") ? ' type="image/svg+xml"' : "";
   const icon = favicon
-    ? `<link rel="icon" href="${esc(favicon)}"${iconType(favicon)}${logoDark ? ' media="(prefers-color-scheme: light)"' : ""} />\n    ${logoDark ? `<link rel="icon" href="${esc(logoDark)}"${iconType(logoDark)} media="(prefers-color-scheme: dark)" />\n    ` : ""}`
+    ? `<link rel="icon" href="${esc(favicon)}"${iconType(favicon)}${logo && logoDark ? ' media="(prefers-color-scheme: light)"' : ""} />\n    ${logo && logoDark ? `<link rel="icon" href="${esc(logoDark)}"${iconType(logoDark)} media="(prefers-color-scheme: dark)" />\n    ` : ""}`
     : "";
   const ogTags = og ? `<meta property="og:image" content="${esc(og)}" />\n    <meta name="twitter:card" content="summary_large_image" />\n    ` : "";
   const canon = canonical ? `<link rel="canonical" href="${esc(canonical)}" />\n    ` : "";
@@ -583,10 +604,10 @@ function pageHtml({ title, tagline, body, theme, extraCss, depth, og, canonical,
     ? `<meta name="theme-color" content="${esc(themeColor)}"${themeColorDark ? ' media="(prefers-color-scheme: light)"' : ""} />\n    ${themeColorDark ? `<meta name="theme-color" content="${esc(themeColorDark)}" media="(prefers-color-scheme: dark)" />\n    ` : ""}`
     : "";
   const mani = hasManifest ? `<link rel="manifest" href="${prefix}manifest.json" />\n    ` : "";
-  const heroLogo = (isIndex || isHome) && logo
-    ? (logoDark
-        ? `<img class="logo logo-on-light" src="${esc(logo)}" width="84" height="84" alt="${esc(siteTitle)} logo" /><img class="logo logo-on-dark" src="${esc(logoDark)}" width="84" height="84" alt="" aria-hidden="true" />\n      `
-        : `<img class="logo" src="${esc(logo)}" width="84" height="84" alt="${esc(siteTitle)} logo" />\n      `)
+  const heroLogo = (isIndex || isHome) && (logo || logoDark)
+    ? (logo && logoDark
+        ? `<img class="logo logo-on-light" src="${esc(logo)}" alt="${esc(siteTitle)} logo" /><img class="logo logo-on-dark" src="${esc(logoDark)}" alt="${esc(siteTitle)} logo" />\n      `
+        : `<img class="logo" src="${esc(logo || logoDark)}" alt="${esc(siteTitle)} logo" />\n      `)
     : "";
   const home = nav || "";
   const gitLink = editUrl ? `<a href="${esc(editUrl)}">Edit on GitHub</a>` : "";
@@ -981,13 +1002,63 @@ for (const p of document.querySelectorAll("pre.shiki")) {
   })();
 })();
 (() => {
+  // Accessible language switcher dropdown
+  const wrap = document.querySelector("[data-langswitch]");
+  if (!wrap) return;
+  const btn = wrap.querySelector(".langswitch-btn");
+  const menu = wrap.querySelector(".langswitch-menu");
+  const items = [...wrap.querySelectorAll(".langswitch-item")];
+  if (!btn || !menu || !items.length) return;
+  const isOpen = () => !menu.hidden;
+  const open = (focusIdx) => {
+    menu.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    if (focusIdx != null) items[(focusIdx + items.length) % items.length]?.focus();
+  };
+  const close = (returnFocus = false) => {
+    if (!isOpen()) return;
+    menu.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+    if (returnFocus) btn.focus();
+  };
+  btn.addEventListener("click", (e) => { e.preventDefault(); isOpen() ? close() : open(); });
+  btn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (isOpen()) close(true);
+      else {
+        const curIdx = items.findIndex((el) => el.getAttribute("aria-current") === "true");
+        open(curIdx >= 0 ? curIdx : 0);
+      }
+    } else if (e.key === "ArrowDown") { e.preventDefault(); open(0); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); open(items.length - 1); }
+    else if (e.key === "Escape" && isOpen()) { e.preventDefault(); close(true); }
+  });
+  menu.addEventListener("keydown", (e) => {
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") { e.preventDefault(); items[(idx + 1 + items.length) % items.length]?.focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); items[(idx - 1 + items.length) % items.length]?.focus(); }
+    else if (e.key === "Home") { e.preventDefault(); items[0]?.focus(); }
+    else if (e.key === "End") { e.preventDefault(); items[items.length - 1]?.focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); close(true); }
+    else if (e.key === "Enter" || e.key === " ") {
+      const item = items[idx];
+      if (!item) return;
+      e.preventDefault();
+      if (item.getAttribute("aria-current") === "true") close(true);
+      else item.click();
+    } else if (e.key === "Tab") close();
+  });
+  document.addEventListener("click", (e) => { if (isOpen() && !wrap.contains(e.target)) close(); });
+})();
+(() => {
   // Inline site search. Each hit deep-links to the heading that best matches the query.
-  const PREFIX = ${JSON.stringify(prefix)}, CURRENT = ${JSON.stringify(outRel)};
+  const PREFIX = ${JSON.stringify(prefix)}, CURRENT = ${JSON.stringify(outRel)}, SEARCH_OPTS = ${JSON.stringify(SEARCH_OPTS)};
   const box = document.querySelector(".docsearch");
   if (!box) return;
   const input = box.querySelector(".ds-input"), results = box.querySelector(".ds-results");
   const openers = document.querySelectorAll(".search-open");
-  let mini = null, loaded = false, hop = {}, active = -1, hitEls = [];
+  let mini = null, loading = null, hop = {}, active = -1, hitEls = [];
   const esc = (s) => (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   function computeHop() {
     try {
@@ -1011,14 +1082,27 @@ for (const p of document.querySelectorAll("pre.shiki")) {
     input.setAttribute("aria-activedescendant", hitEls[active].id);
     hitEls[active].scrollIntoView({ block: "nearest" });
   }
-  async function ensure() {
-    if (loaded) return; loaded = true; computeHop();
-    try {
-      const docs = await (await fetch(PREFIX + "search-index.json")).json();
-      const MS = window.MiniSearch;
-      mini = new MS({ fields: ["t", "k", "x"], storeFields: ["t", "d", "s", "id", "h", "x"], searchOptions: { boost: { t: 5, k: 3, x: 1 }, prefix: true, fuzzy: 0.2, combineWith: "AND" } });
-      mini.addAll(docs);
-    } catch (e) { show('<div class="ds-empty">Search works on the published site.</div>'); }
+  function ensure(silent = false) {
+    if (mini) return Promise.resolve();
+    if (!loading) {
+      loading = (async () => {
+        computeHop();
+        try {
+          const text = await (await fetch(PREFIX + "search-index.json")).text();
+          const MS = window.MiniSearch;
+          if (text.trimStart().startsWith("[")) {
+            mini = new MS(SEARCH_OPTS);
+            mini.addAll(JSON.parse(text));
+          } else {
+            mini = MS.loadJSON(text, SEARCH_OPTS);
+          }
+        } catch (e) {
+          loading = null;
+          if (!silent) show('<div class="ds-empty">Search works on the published site.</div>');
+        }
+      })();
+    }
+    return loading;
   }
   // pick the heading that shares the most query terms - that is the section to jump to
   function bestHeading(r, terms) {
@@ -1059,10 +1143,19 @@ for (const p of document.querySelectorAll("pre.shiki")) {
         + "</a>";
     }).join(""));
   }
-  function openPanel() { box.hidden = false; ensure().then(() => { input.focus(); if (input.value.trim()) run(input.value); }); }
+  function openPanel() { box.hidden = false; input.focus(); ensure().then(() => { if (input.value.trim()) run(input.value); }); }
   function closePanel() { box.hidden = true; hide(); }
-  openers.forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); box.hidden ? openPanel() : closePanel(); }));
-  input.addEventListener("input", () => { if (loaded) run(input.value); else ensure().then(() => run(input.value)); });
+  openers.forEach((b) => {
+    b.addEventListener("click", (e) => { e.preventDefault(); box.hidden ? openPanel() : closePanel(); });
+    b.addEventListener("pointerenter", () => ensure(true), { once: true });
+    b.addEventListener("focus", () => ensure(true), { once: true });
+  });
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    const warm = () => ensure(true);
+    if (typeof requestIdleCallback === "function") requestIdleCallback(warm, { timeout: 2000 });
+    else setTimeout(warm, 800);
+  }
+  input.addEventListener("input", () => { if (mini) run(input.value); else ensure().then(() => run(input.value)); });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { closePanel(); return; }
     if (e.key === "ArrowDown" && hitEls.length) { e.preventDefault(); activate(active + 1); }
@@ -1255,11 +1348,12 @@ async function build(root, { serve = false } = {}) {
   const altRe = altLocales.length
     ? new RegExp(`\\.(${altLocales.map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\.md$`, "i")
     : null;
+  const localeByLower = new Map(localeList.map((l) => [l.code.toLowerCase(), l.code]));
   const localeInfo = (mdRel) => {
-    if (altRe) { const m = mdRel.match(altRe); if (m) return { locale: m[1], baseRel: mdRel.replace(altRe, ".md") }; }
+    if (altRe) { const m = mdRel.match(altRe); if (m) return { locale: localeByLower.get(m[1].toLowerCase()) || m[1], baseRel: mdRel.replace(altRe, ".md") }; }
     return { locale: defaultLocale, baseRel: mdRel };
   };
-  const cfg = { title: manifest?.name || manifest?.short_name, description: manifest?.description, logo: manifest ? pickIcon(manifest.icons) : null, logoDark: ext.logo_dark || null };
+  const cfg = { title: manifest?.name || manifest?.short_name, description: manifest?.description, logo: normalizeAssetPath(manifest ? pickIcon(manifest.icons) : null), logoDark: normalizeAssetPath(ext.logo_dark || null) };
   const base = baseUrl || ext.baseUrl?.replace(/\/$/, "") || null;
   const override = manifest ? await manifestCss(manifest, ext, root) : "";
 
@@ -1328,8 +1422,8 @@ async function build(root, { serve = false } = {}) {
     pg.depth = pg.outRel.split("/").length - 1;
     pg.twinRel = pg.outRel.replace(/\.html$/, ".md");
     pg.twin = posix.basename(pg.twinRel);
-    pg.logo = cfg.logo ? "../".repeat(pg.depth) + cfg.logo : null;
-    pg.logoDark = cfg.logoDark ? "../".repeat(pg.depth) + cfg.logoDark : null;
+    pg.logo = cfg.logo ? (isExternalUrl(cfg.logo) ? cfg.logo : "../".repeat(pg.depth) + cfg.logo) : null;
+    pg.logoDark = cfg.logoDark ? (isExternalUrl(cfg.logoDark) ? cfg.logoDark : "../".repeat(pg.depth) + cfg.logoDark) : null;
     if (pg.isIndex && cfg.description) pg.tagline = cfg.description;
     pg.ogFile = pg.isIndex ? "og.png" : posix.basename(pg.outRel).replace(/\.html$/, ".og.png");
     pg.makeOg = !serve && (base || pg.isIndex);
@@ -1352,14 +1446,15 @@ async function build(root, { serve = false } = {}) {
   const switcherFor = (pg) => {
     if (localeList.length < 2) return "";
     const prefix = "../".repeat(pg.depth);
+    const currentLocale = localeList.find((L) => L.code === pg.locale) || localeList[0];
+    const currentLabel = esc(currentLocale.label || currentLocale.code);
     const items = localeList.map((L) => {
       const out = byBaseLocale.get(pg.baseRel)?.get(L.code) ?? localeHome[L.code];
       const label = esc(L.label || L.code);
-      return L.code === pg.locale
-        ? `<span class="lang current" aria-current="page" lang="${esc(L.code)}">${label}</span>`
-        : `<a class="lang" href="${esc(prefix + out)}" hreflang="${esc(L.code)}" lang="${esc(L.code)}">${label}</a>`;
+      const isCurrent = L.code === pg.locale;
+      return `<li role="none"><a class="langswitch-item${isCurrent ? " current" : ""}" role="menuitem" tabindex="-1" href="${esc(prefix + out)}" hreflang="${esc(L.code)}" lang="${esc(L.code)}"${isCurrent ? ' aria-current="true"' : ""}><span class="langswitch-text">${label}</span><span class="langswitch-check" aria-hidden="true">${isCurrent ? "✓" : ""}</span></a></li>`;
     }).join("");
-    return `<nav class="langswitch" aria-label="Language">${items}</nav>`;
+    return `<div class="langswitch" data-langswitch><button type="button" class="langswitch-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="langswitch-menu" aria-label="Language: ${currentLabel}"><span class="langswitch-label">${currentLabel}</span><svg class="langswitch-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3"/></svg></button><ul class="langswitch-menu" id="langswitch-menu" role="menu" aria-label="Language" hidden>${items}</ul></div>`;
   };
   const hreflangFor = (pg) => {
     if (localeList.length < 2 || !base) return "";
@@ -1439,9 +1534,12 @@ async function build(root, { serve = false } = {}) {
     }
     p.relatedPages = [...groups].map(([label, groupPages]) => ({ label, pages: groupPages }));
   }
-  // search index (served via dist; MiniSearch builds from it client-side)
+  // search index (pre-serialized MiniSearch index so the browser loads it instantly via loadJSON)
   const searchDocs = graphPages.map((p) => ({ id: p.outRel, t: p.title, k: docHeadings(p.src), x: docText(p.src, 5000), d: firstPara(p.src) || ogTagline(p.tagline || ""), s: docSection(p.outRel), h: docHeadingsAnchored(p.src) }));
-  await write(join(outDir, "search-index.json"), JSON.stringify(searchDocs));
+  const MiniSearch = await loadMiniSearch();
+  const miniIndex = new MiniSearch(SEARCH_OPTS);
+  miniIndex.addAll(searchDocs);
+  await write(join(outDir, "search-index.json"), JSON.stringify(miniIndex));
 
   // giscus comments: opt-in via manifest.readme_site.comments; theme auto-derived from brand colours
   const commentsCfg = ext.comments && ext.comments.repo ? ext.comments : null;
@@ -1492,8 +1590,16 @@ async function build(root, { serve = false } = {}) {
     const from = join(root, a);
     if (existsSync(from)) { await copy(from, join(outDir, a)); copied++; } // a missing one is a check finding
   }
-  if (cfg.logo && existsSync(join(root, cfg.logo))) await copy(join(root, cfg.logo), join(outDir, cfg.logo));
-  if (cfg.logoDark && existsSync(join(root, cfg.logoDark))) await copy(join(root, cfg.logoDark), join(outDir, cfg.logoDark));
+  const copyLogo = async (logoPath) => {
+    if (!logoPath || isExternalUrl(logoPath)) return;
+    const clean = logoPath.split("?")[0].split("#")[0];
+    const fromRoot = join(root, clean);
+    const fromManifest = manifest?.__path ? join(dirname(manifest.__path), clean) : null;
+    const src = existsSync(fromRoot) ? fromRoot : (fromManifest && existsSync(fromManifest) ? fromManifest : null);
+    if (src) await copy(src, join(outDir, clean));
+  };
+  await copyLogo(cfg.logo);
+  await copyLogo(cfg.logoDark);
   if (manifest) await copy(manifest.__path, join(outDir, "manifest.json"));
   for (const f of ["lexend-400.woff2", "lexend-700.woff2", "lexend-OFL.txt"])
     await copy(font(f), join(outDir, "fonts", f));
