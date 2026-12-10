@@ -46,6 +46,9 @@ GITHUB_TOKEN=github_pat_... bunx github:spashii/folder2website#main owner/repo
 - `--check`: check the folder instead of building it. Exits 1 on errors. See
   [Check](#check).
 - `--json`: with `--check`, print the findings as JSON.
+- `--lint-config <path>`: load extra content lint rules from a JSON file
+  outside the repo. Repeatable; merged with `manifest.json` lint rules. See
+  [`docs/manifest.md`](docs/manifest.md#lint).
 - `--review`: show review markers. Off by default. See [Review](#review).
 - `--mark-reviewed <file.md>`: record that a person reviewed this page, with
   or without `--review`. Repeatable. `all` marks every page.
@@ -95,6 +98,9 @@ Errors: `broken-link`, `broken-anchor` (only H2 and H3 headings get anchors),
 `missing-asset`, `plantuml-failed`, `sidebar-entry`. Warnings: `outside-folder`,
 `unlinked-file` (a markdown file no page links to; folders starting with `_`
 or `.` are skipped), `single-h1`, `heading-hierarchy`, `code-block-lang`.
+Custom content lint rules (`lint/<id>`, `lint/forbidden`, `lint/required`) can
+be configured in `manifest.json` or via `--lint-config <path>`; see
+[`docs/manifest.md`](docs/manifest.md#lint).
 
 The JSON is `{ version, summary, diagnostics }`, plus `review` with
 `--review`, so an agent can fix the findings and run it again.

@@ -4,7 +4,7 @@
 // self-contained static site. Bun-native. No config, no frontmatter.
 //
 //   folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...]
-//                                 [--base-url https://...] [--manifest <path>] [--clone-dir <dir>]
+//                                 [--base-url https://...] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>]
 //                                 [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages]
 //                                 [--check [--json]] [--review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>]
 //                                 [--port 4321] [--serve]
@@ -24,16 +24,17 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { makeOgPng } from "./og.ts";
 import { checkLinks, createDiagnostics, formatJson, formatPretty, lintMarkdown, locate, markdownFiles, summarize, unlinkedFiles } from "./check.ts";
+import { loadLintRules, resolveLintConfigPath, runLintRules } from "./lint.ts";
 import { REVIEW_FILE, loadReviews, mark, needsReview, reviewNote, reviewState, saveReviews } from "./review.ts";
 
 const argv = process.argv.slice(2);
-const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve]";
+const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve]";
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(usage);
   process.exit(0);
 }
 const flag = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
-const flags = new Set(["--out", "--token", "--entry", "--base-url", "--manifest", "--clone-dir", "--port", "--mark-reviewed", "--reviewer"]);
+const flags = new Set(["--out", "--token", "--entry", "--base-url", "--manifest", "--lint-config", "--clone-dir", "--port", "--mark-reviewed", "--reviewer"]);
 const target = argv.filter((a, i) => !a.startsWith("-") && !flags.has(argv[i - 1]))[0];
 if (!target) {
   console.error(usage);
@@ -58,6 +59,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   process.exit(1);
 }
 const seeds = argv.reduce((a, x, i) => (x === "--entry" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
+const lintConfigPaths = argv.reduce((a, x, i) => (x === "--lint-config" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
 const toMark = argv.reduce((a, x, i) => (x === "--mark-reviewed" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
 const reviewFlag = argv.includes("--review");
 
@@ -1297,6 +1299,8 @@ async function build(root, { serve = false } = {}) {
   const allMd = markdownFiles(root, outDir);
   checkLinks(pages, (rel) => existsSync(join(root, rel)), allMd, diag.report);
   unlinkedFiles(allMd, seen, (rel) => !!altRe && altRe.test(rel), diag.report);
+  const lintRules = await loadLintRules(manifest, lintConfigPaths, root, diag.report);
+  runLintRules(pages, lintRules, diag.report);
 
   // Review markers are off unless --review asks for them, so a published site never shows
   // them by accident. --mark-reviewed records state either way, before rendering, so pages
@@ -1545,6 +1549,7 @@ function sourceSig(root) {
   const inOut = r && r !== ".." && !r.startsWith("../") && !r.startsWith("/") ? r : null;
   try { s += statSync(themePath).mtimeMs; } catch {}
   try { if (manifestArg) s += statSync(resolve(root, manifestArg)).mtimeMs; } catch {}
+  for (const p of lintConfigPaths) { try { s += statSync(resolveLintConfigPath(p, root)).mtimeMs; } catch {} }
   try {
     for (const f of readdirSync(root, { recursive: true })) {
       if (typeof f !== "string") continue;
