@@ -81,39 +81,41 @@ More text.
 
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
-test("wide figures keep spilling past the reading column when the outline is present", () => {
+const wide = (r: Rule) => screenOnly(r) && minWidth(r.media) >= 1200;
+const find = (sel: string, pred: (r: Rule) => boolean = wide) => rules.filter((r) => r.selector === sel && pred(r));
+
+test("sidebar closed: the column sits in the middle; sidebar open: it starts one gutter after the rail", () => {
+  const closed = find(".wrap").find((r) => r.decls["margin-left"]);
+  expect(closed?.decls["margin-left"]).toBe("max(var(--gap), calc((100vw - var(--width)) / 2))");
+  const open = find(".sb-open .wrap").find((r) => r.decls["margin-left"]);
+  expect(open?.decls["margin-left"]).toBe("calc(var(--sb-w) + var(--gap))");
+  // nothing on wide screens pads the body sideways any more: that is what pushed the column off centre
+  expect(rules.filter((r) => wide(r) && /body/.test(r.selector) && (r.decls["padding-left"] || r.decls["padding-right"]))).toEqual([]);
+});
+
+test("the outline stays put whatever the sidebar does, and shows only where rail, column and outline fit", () => {
+  const rootVar = (name: string) => px(rules.find((r) => r.selector === ":root" && r.decls[name])!.decls[name]);
+  const need = rootVar("--sb-w") + rootVar("--gap") + 640 + rootVar("--otp-w");
+  const shows = rules.filter((r) => screenOnly(r) && /on-this-page$/.test(r.selector) && r.decls.display === "block");
+  expect(shows.length).toBeGreaterThan(0);
+  for (const r of shows) {
+    expect(r.selector).not.toContain("sb-open");
+    expect(minWidth(r.media)).toBeGreaterThanOrEqual(need);
+  }
+  expect(rules.filter((r) => screenOnly(r) && /sb-open/.test(r.selector) && /on-this-page|details\.toc/.test(r.selector))).toEqual([]);
+});
+
+test("wide figures keep spilling past the column, centred when it is centred and from its left edge next to the rail", () => {
   for (const fig of [".table-wrap", ".shots", "pre.mermaid:not(.failed)"]) {
     const base = rules.find((r) => r.media === "" && r.selector === fig && r.decls.transform);
     expect(base?.decls.transform).toBe("translateX(-50%)");
     expect(base?.decls.margin).toMatch(/50%/);
-    // nothing scoped to the outline may pull a figure back into the column
-    const reset = rules.filter((r) => screenOnly(r) && /has-otp|on-this-page/.test(r.selector) && r.selector.endsWith(fig.split(":")[0])
-      && ("transform" in r.decls || "margin-left" in r.decls || "width" in r.decls || "margin" in r.decls));
-    expect(reset.map((r) => `${r.media} ${r.selector}`)).toEqual([]);
-  }
-});
-
-test("the outline shows only where the full spill fits beside it, and reserves its own width", () => {
-  const rootVar = (name: string) => px(rules.find((r) => r.selector === ":root" && r.decls[name])!.decls[name]);
-  const otpW = rootVar("--otp-w"), sbW = rootVar("--sb-w");
-  const spill = px(rules.find((r) => r.media === "" && r.selector === ".table-wrap" && r.decls.width)!.decls.width);
-  expect(otpW).toBeGreaterThan(0);
-  expect(sbW).toBeGreaterThan(0);
-  expect(spill).toBe(1040);
-
-  const otpRules = rules.filter((r) => screenOnly(r) && /\.on-this-page$/.test(r.selector));
-  // hidden by default: no breakpoint-free rule may display it
-  const base = otpRules.find((r) => r.media === "" && r.selector === ".on-this-page");
-  expect(base?.decls.display).toBe("none");
-
-  const shows = otpRules.filter((r) => r.decls.display === "block" || r.decls.opacity === "1");
-  expect(shows.length).toBeGreaterThan(0);
-  for (const r of shows) {
-    const closedOnly = r.selector.includes("html:not(.sb-open)") || r.decls.display === "block";
-    const need = spill + 32 + otpW + (closedOnly ? 0 : sbW);
-    expect({ rule: `${r.media} ${r.selector}`, min: minWidth(r.media) >= need }).toEqual({ rule: `${r.media} ${r.selector}`, min: true });
-    // in the same breakpoint the body reserves the outline's width, so the column centres between rail and outline
-    const reserve = rules.find((p) => p.media === r.media && /body\.has-otp$/.test(p.selector) && p.decls["padding-right"]);
-    expect(reserve?.decls["padding-right"]).toBe("var(--otp-w)");
+    const centred = find(fig).find((r) => r.decls.width);
+    expect(centred?.decls.width).toContain("var(--otp-space)");
+    const beside = find(`.sb-open ${fig}`).find((r) => r.decls.width);
+    expect(beside?.decls["margin-left"]).toBe("0");
+    expect(beside?.decls.transform).toBe("translateX(0)");
+    expect(beside?.decls.width).toContain("var(--sb-w)");
+    expect(beside?.decls.width).toContain("var(--otp-space)");
   }
 });

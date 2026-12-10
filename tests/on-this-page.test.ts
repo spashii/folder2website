@@ -143,5 +143,5 @@ test("ships fixed positioning, indentation, active styling, and narrow-screen hi
   expect(html).toContain("color: var(--accent);");
   // hidden unless a breakpoint shows it; the spill geometry is checked in layout-outline.test.ts
   expect(html).toMatch(/\.on-this-page \{\s*display: none;/);
-  expect(html).toContain("html:not(.sb-open) body.has-otp { padding-right: var(--otp-w); }");
+  expect(html).toContain(".has-otp .on-this-page { display: block; }");
 });

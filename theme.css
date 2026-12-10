@@ -409,15 +409,6 @@ body.graph-open-body { overflow: hidden; }
 .sb-row a:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
 .sb-row a[aria-current="page"] { color: var(--accent); font-weight: 700; background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .sb-twist { width: 26px; height: 26px; border: 0; background: none; cursor: pointer; color: var(--muted); display: grid; place-items: center; }
-@media (min-width: 1200px) {
-  .sb-backdrop { display: none; }
-  .sb-open .sidebar { box-shadow: none; }
-  body { transition: padding-left var(--sb-t) var(--sb-ease); }
-  .table-wrap { transition: width var(--sb-t) var(--sb-ease); }
-  pre.mermaid:not(.failed) { transition: opacity .3s ease, width var(--sb-t) var(--sb-ease); }
-  .sb-open body { padding-left: var(--sb-w); }
-  .sb-open .table-wrap, .sb-open pre.mermaid:not(.failed) { width: min(1040px, calc(100vw - var(--sb-w) - 32px)); }
-}
 /* Moving between pages crossfades the reading column; the rail and the corner buttons are named so they hold still through it. */
 .topbar { view-transition-name: f2w-topbar; }
 @media (prefers-reduced-motion: no-preference) { @view-transition { navigation: auto; } }
@@ -444,14 +435,8 @@ body.graph-open-body { overflow: hidden; }
 .review-queue ul { margin: 0; }
 .rq-why { color: var(--muted); font-size: .85em; }
 
-/* right-side "On this page" outline, pinned to the right edge on wide screens. The page reserves its width
-   as body padding, the same way the sidebar rail does on the left, so the reading column stays centred in the
-   space between the two and tables, galleries and diagrams keep their full spill centred on it.
-   It shows only where that full spill (1040px + 16px each side) fits beside it, which is 1296px with the
-   sidebar closed and 1568px (plus the 272px rail) with it open; narrower, the inline table of contents
-   comes back and the page is exactly the one without an outline. Change these together with --otp-w,
-   --sb-w and the 1040px spill width. */
-:root { --otp-w: 224px; }
+/* right-side "On this page" outline, pinned to the right edge on wide screens */
+:root { --otp-w: 224px; --gap: 48px; }
 .on-this-page {
   display: none;
   position: fixed;
@@ -500,26 +485,32 @@ body.graph-open-body { overflow: hidden; }
   border-left-color: var(--accent);
   font-weight: 600;
 }
-/* the outline and the inline contents trade places on the sidebar's clock, so toggling the rail between
-   1296px and 1568px glides instead of popping */
+/* Docs layout on wide screens, the usual three columns:
+   - sidebar closed: the reading column sits in the middle of the window;
+   - sidebar open: the column starts one gutter after the rail;
+   - the outline stays pinned to the right edge in both, whatever the sidebar does, and gives way to the
+     inline contents only below 1280px, where rail, gutter, column and outline no longer fit side by side.
+   Wide figures (tables, galleries, diagrams) grow from the column up to the outline and never run under
+   the rail or the outline: centred on the column when it is centred, starting at its left edge when it
+   sits next to the rail. --otp-space is the outline's width while it shows, else 0. */
 @media (min-width: 1200px) {
-  body { transition: padding-left var(--sb-t) var(--sb-ease), padding-right var(--sb-t) var(--sb-ease); }
-  .on-this-page { opacity: 0; visibility: hidden; transition: opacity var(--sb-t) var(--sb-ease), visibility var(--sb-t); }
-  .has-otp details.toc { interpolate-size: allow-keywords;
-    transition: height var(--sb-t) var(--sb-ease), margin var(--sb-t) var(--sb-ease), padding var(--sb-t) var(--sb-ease),
-      border-width var(--sb-t) var(--sb-ease), opacity var(--sb-t) var(--sb-ease), visibility var(--sb-t); }
-  .shots { transition: width var(--sb-t) var(--sb-ease); }
-  .sb-open .shots { width: min(1040px, calc(100vw - var(--sb-w) - 32px)); }
+  .sb-backdrop { display: none; }
+  .sb-open .sidebar { box-shadow: none; }
+  body { --otp-space: 0px; }
+  .wrap { margin-left: max(var(--gap), calc((100vw - var(--width)) / 2)); margin-right: 0;
+    transition: margin-left var(--sb-t) var(--sb-ease); }
+  .sb-open .wrap { margin-left: calc(var(--sb-w) + var(--gap)); }
+  .table-wrap, .shots, pre.mermaid:not(.failed) {
+    width: min(1040px, calc(100vw - 2 * var(--otp-space) - 32px));
+    transition: width var(--sb-t) var(--sb-ease), margin-left var(--sb-t) var(--sb-ease), transform var(--sb-t) var(--sb-ease); }
+  pre.mermaid:not(.failed) { transition: opacity .3s ease, width var(--sb-t) var(--sb-ease), margin-left var(--sb-t) var(--sb-ease), transform var(--sb-t) var(--sb-ease); }
+  .sb-open .table-wrap, .sb-open .shots, .sb-open pre.mermaid:not(.failed) {
+    margin-left: 0; transform: translateX(0);
+    width: min(1040px, calc(100vw - var(--sb-w) - var(--gap) - 24px - var(--otp-space) - 24px)); }
 }
-@media (min-width: 1296px) {
-  .on-this-page { display: block; }
-  html:not(.sb-open) body.has-otp { padding-right: var(--otp-w); }
-  html:not(.sb-open) .has-otp .on-this-page { opacity: 1; visibility: visible; }
-  html:not(.sb-open) .has-otp details.toc { height: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; border-width: 0; opacity: 0; visibility: hidden; overflow: hidden; }
-}
-@media (min-width: 1568px) {
-  body.has-otp { padding-right: var(--otp-w); }
-  .has-otp .on-this-page { opacity: 1; visibility: visible; }
-  .has-otp details.toc { height: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; border-width: 0; opacity: 0; visibility: hidden; overflow: hidden; }
+@media (min-width: 1280px) {
+  body.has-otp { --otp-space: var(--otp-w); }
+  .has-otp .on-this-page { display: block; }
+  .has-otp details.toc { display: none; }
 }
 @media print { .on-this-page { display: none; } }
