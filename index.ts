@@ -25,6 +25,7 @@ import { createHash } from "node:crypto";
 import { makeOgPng } from "./og.ts";
 import { checkLinks, createDiagnostics, formatJson, formatPretty, lintMarkdown, locate, markdownFiles, summarize, unlinkedFiles } from "./check.ts";
 import { REVIEW_FILE, loadReviews, mark, needsReview, reviewNote, reviewState, saveReviews } from "./review.ts";
+import { emitRedirects, resolveRedirects } from "./redirects.ts";
 
 const argv = process.argv.slice(2);
 const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve]";
@@ -375,8 +376,10 @@ async function loadManifest(root) {
     return null;
   }
   try {
-    const manifest = JSON.parse(await readText(p));
+    const raw = await readText(p);
+    const manifest = JSON.parse(raw);
     Object.defineProperty(manifest, "__path", { value: p });
+    Object.defineProperty(manifest, "__raw", { value: raw });
     return manifest;
   }
   catch (e) { console.warn(`  manifest ignored: ${e.message}`); return null; }
@@ -1529,6 +1532,10 @@ async function build(root, { serve = false } = {}) {
   }
   await write(join(outDir, "llms.txt"), llmsTxt(pages, { siteTitle, base, defaultLocale }));
   await write(join(outDir, "llms-full.txt"), llmsFullTxt(pages, { base, defaultLocale }));
+  const builtPages = new Set(pages.map((p) => p.outRel));
+  const manifestRel = manifest?.__path ? relative(root, manifest.__path).replace(/\\/g, "/") : "manifest.json";
+  const redirectEntries = resolveRedirects(manifest, builtPages, diag.report, { manifestFile: manifestRel, manifestRaw: manifest?.__raw || "" });
+  await emitRedirects(outDir, redirectEntries, base);
   const review = reviewing ? {
     awaiting: pages.filter((p) => needsReview(p.review)).map((p) => ({ file: p.mdRel, state: p.review.state })),
     reviewed: pages.filter((p) => p.review?.state === "reviewed").length,
