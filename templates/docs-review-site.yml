@@ -1,0 +1,78 @@
+# Serverless staff review: the reader site at / and the staff site under /review, on a
+# Cloudflare Worker. Copy to .github/workflows/docs-review-site.yml in the docs repo, fill in
+# the env block, and see "Serverless staff review" in the folder2website README for the
+# one-time setup (OAuth app, Cloudflare token, Worker secrets, custom domain).
+#
+# Every push to the base branch or to docs-review/marks rebuilds both sites and deploys them,
+# so a mark someone just made shows on the next load after this run.
+name: docs review site
+
+on:
+  push:
+    # The base branch (F2W_REVIEW_BASE below) and the branch the marks are committed to.
+    branches: [main, docs-review/marks]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-review-site
+  cancel-in-progress: true
+
+env:
+  WORKER_NAME: acme-docs                    # the Worker's name in Cloudflare
+  MOUNT: /review                            # "/" when review has a hostname of its own, with no reader site
+  F2W_REF: main                             # pin a commit of spashii/folder2website
+  F2W_ARGS: ""                              # generator options for both sites, such as --base-url https://docs.example.com
+  GITHUB_CLIENT_ID: Ov23li0000000000000     # the OAuth app's client ID (not secret)
+  F2W_REVIEW_REPO: ${{ github.repository }}
+  F2W_REVIEW_BASE: main
+  F2W_REVIEW_PATH: docs                     # the docs folder in this repo; "" for the repo root
+  F2W_REVIEW_ORG: ""                        # only members of this org may review; "" for anyone with write access
+  F2W_REVIEW_URL: https://docs.example.com  # the custom domain, as people open it
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the docs (all branches, for the review history)
+        uses: actions/checkout@v4
+        with:
+          path: repo
+          ref: ${{ env.F2W_REVIEW_BASE }}
+          fetch-depth: 0
+
+      - name: Staff copy, docs-review/marks with the base branch merged in, as a mark will see it
+        run: |
+          git -C repo config user.name "docs review build"
+          git -C repo config user.email "docs-review-build@users.noreply.github.com"
+          if git -C repo rev-parse -q --verify origin/docs-review/marks >/dev/null; then
+            git -C repo worktree add --detach ../staff origin/docs-review/marks
+            # A conflict stops marks until someone resolves it; meanwhile staff read the base branch.
+            git -C staff merge --no-edit "origin/$F2W_REVIEW_BASE" || { git -C staff merge --abort; git -C staff checkout --detach "origin/$F2W_REVIEW_BASE"; }
+          else
+            git -C repo worktree add --detach ../staff "origin/$F2W_REVIEW_BASE"
+          fi
+
+      - name: Check out folder2website
+        uses: actions/checkout@v4
+        with:
+          repository: spashii/folder2website
+          ref: ${{ env.F2W_REF }}
+          path: f2w
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install folder2website and wrangler
+        working-directory: f2w
+        run: bun install --frozen-lockfile
+
+      - name: Build the reader and staff sites
+        run: bun f2w/review-build.ts --reader "repo/$F2W_REVIEW_PATH" --staff "staff/$F2W_REVIEW_PATH" --out dist --mount "$MOUNT" --worker "$WORKER_NAME" -- $F2W_ARGS
+
+      - name: Deploy to Cloudflare
+        run: f2w/node_modules/.bin/wrangler deploy --config dist.wrangler.json
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

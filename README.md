@@ -62,9 +62,9 @@ GITHUB_TOKEN=github_pat_... bunx github:spashii/folder2website#main owner/repo
   `all` marks every page.
 - `--reviewer <name>`: the name stored with a mark. Default: `git config
   user.name`, then `$USER`.
-- `--review-server`: run the logged-in staff review site instead of building.
-  Configured by environment variables. See
-  [Staff review server](#staff-review-server).
+- `--review-server`: serve a folder built by `review-build.ts` as a local
+  preview of the serverless staff review. Configured by environment variables.
+  See [Serverless staff review](#serverless-staff-review).
 - `--serve`: live preview.
 - `--port <n>`: live preview port. Default: `4321`.
 
@@ -169,88 +169,115 @@ bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer "Alex D
 bunx github:spashii/folder2website#main . --check --require-review
 ```
 
-## Staff review server
+## Serverless staff review
 
-The published site shows readers only the status line (`--review-status`).
-Staff review in a separate, signed-in copy of the `--review` view, where every
-new or changed page has a **Mark reviewed** button under its status line.
+Readers get the published site with the quiet status line. Staff get a
+signed-in copy of the `--review` view where every new or changed page has a
+**Mark reviewed** button. Both run on one Cloudflare Worker with no server to
+keep up:
 
-```sh
-folder2website /srv/f2w-review --review-server --port 8080
-```
-
-The folder is the server's working copy; it is created if missing. Generator
-options such as `--manifest`, `--entry`, `--lint-config` and the `--hide-*`
-flags pass through to each build.
-
-What happens:
-
-- Every request needs a GitHub sign-in. Only people with write access to the
-  repo (and, when `F2W_REVIEW_ORG` is set, members of that org) get in; anyone
-  else sees a short refusal page. Access is checked again every ten minutes and
-  before each mark.
-- The site shows the docs on the branch `docs-review/marks`, created from the
-  base branch if missing. The base branch is merged into it at most once a
-  minute while people read, and again before each mark, so reviewers read what
-  is on the base branch.
-- Tapping **Mark reviewed** sends the page and the fingerprint of the text the
-  reviewer saw. If the page has changed since, the mark is refused and the
-  reviewer reloads. Otherwise the server writes `reviewed_by` (the reviewer's
-  GitHub display name, or login), `reviewed_at` and `review_hash` into the
-  page's front matter, commits it to `docs-review/marks` with the reviewer's own
-  token, and opens the pull request `docs: review marks` into the base branch
-  (or adds a line to the open one). Nothing is committed to the base branch;
-  marks are published when someone merges that pull request.
+- `/` is the reader site (`--review-status`), open to anyone.
+- `/review/` is the staff site (`--review`). Every request needs a GitHub
+  sign-in, and only people with write access to the docs repo (and, when
+  `F2W_REVIEW_ORG` is set, members of that org) get in. Access is checked again
+  every ten minutes and before each mark.
+- A tap sends the page and the fingerprint of the text the reviewer saw. The
+  Worker merges the base branch into `docs-review/marks`, reads the page there
+  from GitHub, and refuses the mark if the text changed. Otherwise it writes
+  `reviewed_by` (GitHub display name, or login), `reviewed_at` and
+  `review_hash` into the page's front matter, keeping its other keys, commits
+  that to `docs-review/marks` with the reviewer's own token, and opens the pull
+  request `docs: review marks` into the base branch, or adds a line to the open
+  one. Nothing is committed to the base branch.
+- The page updates in place to "Reviewed by ...". The push to
+  `docs-review/marks` starts the workflow, which rebuilds both sites, so the
+  next load after it finishes (a minute or two) shows the mark. A second tap
+  before then commits nothing.
 - A changed page shows what changed since its review, using the reviewed text
   from the file's history.
-- With JavaScript the page updates in place; without it the form posts and the
-  page reloads as reviewed.
 
-Setup:
+Set `F2W_REVIEW_MOUNT` (`MOUNT` in the workflow) to `/` to run review on a
+hostname of its own, with no reader site.
 
-1. Create a GitHub OAuth app (GitHub → Settings → Developer settings → OAuth
-   Apps, or the org's settings for an org-owned app). Homepage URL: where the
-   server will run, such as `https://docs-review.example.com`. Authorization
-   callback URL: that address plus `/auth/callback`. Generate a client secret.
-2. Set the environment:
+### Setup
 
-   | Variable | |
-   | --- | --- |
-   | `GITHUB_CLIENT_ID` | the OAuth app's client ID |
-   | `GITHUB_CLIENT_SECRET` | its client secret |
-   | `SESSION_SECRET` | 32 or more random characters (`openssl rand -hex 32`); seals the session cookie |
-   | `F2W_REVIEW_REPO` | `owner/name` of the docs repo |
-   | `F2W_REVIEW_BASE` | base branch. Default `main` |
-   | `F2W_REVIEW_PATH` | folder of the docs in the repo, such as `docs`. Default: the repo root |
-   | `F2W_REVIEW_ORG` | optional: only members of this org may review |
-   | `F2W_REVIEW_URL` | the public address, such as `https://docs-review.example.com`. Needed behind an HTTPS proxy, so the sign-in callback and the cross-site check use the address people see. Default: the request's own origin |
+For docs in `acme/handbook` under `docs/`, served at `https://docs.example.com`.
 
-3. Serve it over HTTPS. The session cookie is `HttpOnly`, `Secure` and
-   `SameSite=Lax`, so browsers only send it over HTTPS (or to `localhost`).
+1. **GitHub OAuth app.** In the org: Settings → Developer settings → OAuth
+   Apps → New OAuth App.
+   - Homepage URL: `https://docs.example.com`
+   - Authorization callback URL:
+     `https://docs.example.com/review/auth/callback`
+     (with `MOUNT: /`, `https://<host>/auth/callback`)
+   - Keep the Client ID. Generate a client secret and keep it for step 5.
+2. **Cloudflare API token.** My Profile → API Tokens → Create Token → Create
+   Custom Token.
+   - Permissions: Account · Workers Scripts · Edit. Nothing else.
+   - Account resources: the account that holds the domain.
+   - Also copy the Account ID (Workers & Pages, right-hand column).
+3. **Repo secrets.** In the docs repo: Settings → Secrets and variables →
+   Actions → New repository secret: `CLOUDFLARE_API_TOKEN` and
+   `CLOUDFLARE_ACCOUNT_ID`.
+4. **Workflow.** Copy
+   [`templates/docs-review-site.yml`](templates/docs-review-site.yml) to
+   `.github/workflows/docs-review-site.yml` in the docs repo. Fill in its `env`
+   block (Worker name, client ID, docs folder, org, URL, a pinned
+   folder2website commit) and push. The first run creates the Worker.
+5. **Worker secrets**, once. Cloudflare → Workers & Pages → the Worker →
+   Settings → Variables and Secrets → Add, type Secret. Or from a terminal with
+   the token and account ID in the environment:
+
+   ```sh
+   npx wrangler secret put GITHUB_CLIENT_SECRET --name acme-docs
+   npx wrangler secret put SESSION_SECRET --name acme-docs
+   ```
+
+   `GITHUB_CLIENT_SECRET` is the OAuth app's secret. `SESSION_SECRET` is 32 or
+   more random characters (`openssl rand -hex 32`); it seals the session
+   cookie. Until both are set, `/review/` says review is not set up and the
+   reader site works as usual.
+6. **Domain.** The Worker → Settings → Domains & Routes → Add → Custom
+   domain → `docs.example.com`. Cloudflare makes the DNS record and
+   certificate. Deploys leave it in place, which is why the token needs no
+   zone permissions. The Worker has no `workers.dev` address.
+
+Settings, in the workflow's `env` block (they become the Worker's variables):
+
+| Variable | |
+| --- | --- |
+| `GITHUB_CLIENT_ID` | the OAuth app's client ID |
+| `F2W_REVIEW_REPO` | `owner/name` of the docs repo |
+| `F2W_REVIEW_BASE` | base branch. Default `main` |
+| `F2W_REVIEW_PATH` | folder of the docs in the repo, such as `docs`. Default: the repo root |
+| `F2W_REVIEW_ORG` | optional: only members of this org may review |
+| `F2W_REVIEW_URL` | the address people open, so the sign-in callback matches the OAuth app |
+| `F2W_REVIEW_PRIVATE` | `1` for a private docs repo (see below) |
 
 The app asks for the `public_repo` scope (plus `read:org` when
 `F2W_REVIEW_ORG` is set), because marks are commits and a pull request made as
 the reviewer. That scope cannot reach the reviewer's private repos. For docs in
 a private repo, set `F2W_REVIEW_PRIVATE=1` to ask for the full `repo` scope.
-Sessions last eight hours and hold the token sealed in the cookie, never on
-disk; restarting the server keeps people signed in.
+Sessions last eight hours and hold the token sealed (AES-GCM) in an
+`HttpOnly`, `Secure`, `SameSite=Lax` cookie scoped to `/review`; nothing is
+stored on Cloudflare.
 
-### As a container
+### Local preview
 
-The repo's `Dockerfile` runs the review server on port 8080 with its working
-copy in `/data`:
+`review-build.ts` builds what the Worker serves; `--review-server` serves it
+with the same handler in Bun, configured by the same variables:
 
 ```sh
-docker build -t folder2website-review .
-docker run -d --name docs-review -p 8080:8080 \
-  -e GITHUB_CLIENT_ID=... -e GITHUB_CLIENT_SECRET=... -e SESSION_SECRET=... \
-  -e F2W_REVIEW_REPO=acme/handbook -e F2W_REVIEW_PATH=docs \
-  -e F2W_REVIEW_URL=https://docs-review.example.com \
-  -v docs-review:/data folder2website-review
+bun review-build.ts --reader docs --staff docs --out /tmp/docs-site --worker acme-docs
+GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... SESSION_SECRET=... F2W_REVIEW_REPO=acme/handbook \
+  F2W_REVIEW_PATH=docs folder2website /tmp/docs-site --review-server --port 8080
 ```
 
-Put it behind the HTTPS proxy you already run. PlantUML diagrams show their
-source in the staff view unless you add a renderer (see Rendering).
+Or run the real Worker on workerd with
+`npx wrangler dev --local --config /tmp/docs-site.wrangler.json`, with the two
+secrets in a `.dev.vars` file beside it. A separate OAuth app whose callback is
+`http://localhost:8080/review/auth/callback` keeps local sign-ins apart from the
+live one. PlantUML diagrams show their source in the staff view unless the
+build has a renderer (see Rendering).
 
 ## Rendering
 
