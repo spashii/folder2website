@@ -1,13 +1,14 @@
 #!/usr/bin/env bun
 // folder2website - render a repo's README (and every .md it links to), or any
 // folder of markdown (a Notion/Obsidian export, a skills dir), as a clean,
-// self-contained static site. Bun-native. No config, no frontmatter.
+// self-contained static site. Bun-native. No config, optional front matter.
 //
 //   folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...]
-//                                 [--base-url https://...] [--manifest <path>] [--clone-dir <dir>]
+//                                 [--base-url https://...] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>]
 //                                 [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages]
-//                                 [--check [--json]] [--review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>]
+//                                 [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>]
 //                                 [--port 4321] [--serve]
+//   folder2website <built-dir> --review-server [--port 4321]  (local preview of serverless staff review; see README)
 //
 // ponytail: a small script, not a framework. Want search/sidebar/versioning?
 // reach for VitePress instead of growing this.
@@ -23,17 +24,20 @@ import { dirname, join, resolve, relative, posix, extname } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { makeOgPng } from "./og.ts";
-import { checkLinks, createDiagnostics, formatJson, formatPretty, lintMarkdown, locate, markdownFiles, summarize, unlinkedFiles } from "./check.ts";
-import { REVIEW_FILE, loadReviews, mark, needsReview, reviewNote, reviewState, saveReviews } from "./review.ts";
+import { checkLinks, checkReviews, createDiagnostics, formatJson, formatPretty, lintMarkdown, locate, markdownFiles, summarize, unlinkedFiles } from "./check.ts";
+import { hasReviewFrontMatter, parseFrontMatter, updateFrontMatter } from "./frontmatter.ts";
+import { loadLintRules, resolveLintConfigPath, runLintRules } from "./lint.ts";
+import { REVIEW_FILE, fingerprint, formatReviewDate, loadReviews, mark, needsReview, reviewNote, reviewState, saveReviews } from "./review.ts";
+import { emitRedirects, resolveRedirects } from "./redirects.ts";
 
 const argv = process.argv.slice(2);
-const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve]";
+const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve] [--review-server]";
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(usage);
   process.exit(0);
 }
 const flag = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
-const flags = new Set(["--out", "--token", "--entry", "--base-url", "--manifest", "--clone-dir", "--port", "--mark-reviewed", "--reviewer"]);
+const flags = new Set(["--out", "--token", "--entry", "--base-url", "--manifest", "--lint-config", "--clone-dir", "--port", "--mark-reviewed", "--reviewer"]);
 const target = argv.filter((a, i) => !a.startsWith("-") && !flags.has(argv[i - 1]))[0];
 if (!target) {
   console.error(usage);
@@ -58,8 +62,18 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   process.exit(1);
 }
 const seeds = argv.reduce((a, x, i) => (x === "--entry" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
+const lintConfigPaths = argv.reduce((a, x, i) => (x === "--lint-config" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
 const toMark = argv.reduce((a, x, i) => (x === "--mark-reviewed" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
+// --review is the staff view: dots, the awaiting list and what changed. --review-status is the
+// reader view: only the quiet status line, so a fresh site where every page is unreviewed does
+// not read as one long to-do list.
 const reviewFlag = argv.includes("--review");
+const statusFlag = !reviewFlag && argv.includes("--review-status");
+// Sidebar dots in the staff view: a page that changed since its review always gets one; a page never
+// reviewed gets one only once most pages are reviewed, so a fresh site is not a column of dots.
+let quietNew = false;
+const flagged = (r) => reviewFlag && needsReview(r) && !(quietNew && r?.state === "new");
+const requireReview = argv.includes("--require-review");
 
 const here = import.meta.dir;
 const themePath = join(here, "theme.css");
@@ -130,6 +144,20 @@ function docHeadingsAnchored(src) {
   });
   return out;
 }
+// Shared MiniSearch options used both at build time (pre-indexing) and in the browser (loadJSON).
+const SEARCH_OPTS = {
+  fields: ["t", "k", "x"],
+  storeFields: ["t", "d", "s", "id", "h", "x"],
+  searchOptions: { boost: { t: 5, k: 3, x: 1 }, prefix: true, fuzzy: 0.2, combineWith: "AND" },
+};
+let cachedMiniSearch = null;
+async function loadMiniSearch() {
+  if (cachedMiniSearch) return cachedMiniSearch;
+  const code = await readText(join(here, "vendor", "minisearch.min.js"));
+  const mod = { exports: {} };
+  new Function("module", "exports", code)(mod, mod.exports);
+  return cachedMiniSearch = mod.exports.default || mod.exports;
+}
 // --- llms.txt (llmstxt.org): H1, blockquote summary, then H2 file lists of `- [name](url): notes`.
 // Links point at the markdown twins. Without a base URL they stay relative to the site root, so
 // the files are still written for sites served from a subpath or straight from disk.
@@ -140,7 +168,7 @@ function llmsTxt(pages, { siteTitle, base, defaultLocale }) {
   // A page that opens on a table or a list has no sentence to offer: try its first real paragraph, else leave the note off.
   const plain = (s) => (s || "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*`]/g, "").replace(/\s+/g, " ").trim();
   const prose = (s) => (/^(\||>|[-*+] |\d+[.)] )/.test(s) ? "" : s);
-  const entry = (p) => { const note = [needsReview(p.review) ? "Awaiting review." : "", ogTagline(prose(plain(p.tagline)) || prose(firstPara(p.src)))].filter(Boolean).join(" "); return `- [${p.title}](${llmsUrl(base, p.twinRel)})${note ? `: ${note}` : ""}`; };
+  const entry = (p) => { const note = [p.review ? `${reviewNote(p.review)}.` : "", ogTagline(prose(plain(p.tagline)) || prose(firstPara(p.src)))].filter(Boolean).join(" "); return `- [${p.title}](${llmsUrl(base, p.twinRel)})${note ? `: ${note}` : ""}`; };
   const groups = new Map();
   for (const p of pages) {
     // "Optional" is the spec's name for links an agent may skip: a translation repeats a page it already has.
@@ -151,7 +179,7 @@ function llmsTxt(pages, { siteTitle, base, defaultLocale }) {
   const optional = groups.get("Optional"); groups.delete("Optional");
   if (optional) groups.set("Optional", optional); // the spec reads it last
   const sections = [...groups].map(([label, items]) => `## ${label}\n\n${items.join("\n")}`);
-  const reviewed = pages.some((p) => p.review) && 'Pages noted "Awaiting review." have not been checked by a person since they last changed.';
+  const reviewed = pages.some((p) => p.review) && 'Pages carry their review status ("Not reviewed yet", "Changed since ...", or "Reviewed by ...").';
   return [`# ${siteTitle}`, summary && `> ${summary}`, reviewed, ...sections].filter(Boolean).join("\n\n") + "\n";
 }
 // llms-full.txt is a convention, not part of the spec: every page inline, each under its own H1
@@ -375,8 +403,10 @@ async function loadManifest(root) {
     return null;
   }
   try {
-    const manifest = JSON.parse(await readText(p));
+    const raw = await readText(p);
+    const manifest = JSON.parse(raw);
     Object.defineProperty(manifest, "__path", { value: p });
+    Object.defineProperty(manifest, "__raw", { value: raw });
     return manifest;
   }
   catch (e) { console.warn(`  manifest ignored: ${e.message}`); return null; }
@@ -386,6 +416,13 @@ function pickIcon(icons) {
   const svg = icons.find((i) => i.type === "image/svg+xml" || /\.svg(\?|$)/.test(i.src || ""));
   if (svg) return svg.src;
   return [...icons].sort((a, b) => (parseInt(b.sizes) || 0) - (parseInt(a.sizes) || 0))[0]?.src || null;
+}
+const isExternalUrl = (p) => /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(p || "");
+function normalizeAssetPath(p) {
+  if (!p || typeof p !== "string") return null;
+  if (isExternalUrl(p)) return p;
+  const clean = posix.normalize(p.replace(/^\/+/, ""));
+  return !clean || clean === "." || clean.startsWith("..") ? null : clean;
 }
 const cssVar = (k, v) => `--${k}:${k === "font" && /\s/.test(v) && !/['"]/.test(v) ? `"${v}"` : v};`;
 async function manifestCss(manifest, ext, root) {
@@ -401,11 +438,17 @@ async function manifestCss(manifest, ext, root) {
   return css ? `\n/* web app manifest */\n${css}\n` : "";
 }
 
+const decodeHtml = (s) => s
+  .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+  .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+  .replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
 function enrichHeadings(body) {
   const toc = [], used = new Set();
   body = body.replace(/<h([23])>([\s\S]*?)<\/h\1>/g, (_m, lvl, inner) => {
-    const text = inner.replace(/<[^>]+>/g, "").trim();
-    let id = text.toLowerCase().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "section";
+    const rawText = inner.replace(/<[^>]+>/g, "").trim();
+    const text = decodeHtml(rawText);
+    let id = rawText.toLowerCase().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "section";
     const base = id; let n = 1; while (used.has(id)) id = `${base}-${++n}`;
     used.add(id);
     toc.push({ lvl: +lvl, id, text });
@@ -414,7 +457,13 @@ function enrichHeadings(body) {
   const tocHtml = toc.length >= 3
     ? `<details class="toc"><summary>On this page</summary><ul>${toc.map((t) => `<li class="lvl${t.lvl}"><a href="#${t.id}">${esc(t.text)}</a></li>`).join("")}</ul></details>`
     : "";
-  return { body: tocHtml && body.includes("</h1>") ? body.replace("</h1>", "</h1>\n" + tocHtml) : tocHtml + body };
+  return { body: tocHtml && body.includes("</h1>") ? body.replace("</h1>", "</h1>\n" + tocHtml) : tocHtml + body, headings: toc };
+}
+
+function onThisPageHtml(headings) {
+  if (!Array.isArray(headings) || headings.length < 2) return "";
+  const items = headings.map((h) => `<li class="lvl${h.lvl}"><a href="#${esc(h.id)}">${esc(decodeHtml(h.text))}</a></li>`).join("");
+  return `<aside class="on-this-page" aria-label="On this page"><p class="otp-title">On this page</p><nav><ul>${items}</ul></nav></aside>`;
 }
 
 const standaloneMarkdownHref = (block) => block.match(/^\[[^\]]+\]\(([^\s)]+)(?:\s+["'][^"']*["'])?\)$/s)?.[1] || "";
@@ -434,18 +483,8 @@ function markStandaloneActionLinks(body) {
 async function renderMd(src, mdRel, queue, seen, assets) {
   const raw = src;
   rendering = { mdRel, raw };
-  src = src.trim();
-  // folder2website is frontmatter-less by design; our docs use YAML frontmatter, so strip
-  // and lightly parse a leading --- block and let title/description seed the page metadata.
-  const fm = {};
-  const fmMatch = src.match(/^---\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/);
-  if (fmMatch) {
-    for (const line of fmMatch[1].split(/\r?\n/)) {
-      const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-      if (kv) fm[kv[1]] = kv[2].trim().replace(/^["']|["']$/g, "");
-    }
-    src = src.slice(fmMatch[0].length).trim();
-  }
+  const { data: fm, body: stripped } = parseFrontMatter(raw);
+  src = stripped.trim();
   const title = fm.title || src.match(/^#\s+(.+)$/m)?.[1].trim() || posix.basename(mdRel);
   const tagline = fm.description || src.split(/\n\s*\n/).map((b) => b.trim())
     .find((b) => {
@@ -460,7 +499,8 @@ async function renderMd(src, mdRel, queue, seen, assets) {
     `<div class="${(imgs.match(/<img/g) || []).length > 3 ? "shots" : "imgrow"}">${imgs}</div>`);
   body = markStandaloneActionLinks(body);
   body = body.replace(/<p\b((?![^>]*\bactions\b)[^>]*)>/, (_m, attrs) => `<p${addHtmlClass(attrs, "tagline")}>`);
-  ({ body } = enrichHeadings(body));
+  let headings;
+  ({ body, headings } = enrichHeadings(body));
 
   // refs: every local link and image as rendered, for the link check
   const refs = [];
@@ -483,7 +523,7 @@ async function renderMd(src, mdRel, queue, seen, assets) {
   });
   const ids = new Set([...body.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
   lintMarkdown(raw, mdRel, diag.report);
-  return { title, tagline, body, src, raw, refs, ids, outLinks, hasMermaid: body.includes('<pre class="mermaid">') };
+  return { title, tagline, body, headings, src, raw, fm, refs, ids, outLinks, hasMermaid: body.includes('<pre class="mermaid">') };
 }
 
 function authorHtml(commit) {
@@ -543,11 +583,13 @@ const mermaidScript = (prefix) => `
 })();
     </script>`;
 
-// Review markers: a line under the title of a page awaiting review, with what changed since the
-// last review; on the home page, the list of every page awaiting review.
+// Review markers: a quiet status line under the title of each page (with what changed since the
+// last review for edited pages); on the home page, the list of every page awaiting review.
 function reviewBadge(r) {
-  if (!needsReview(r)) return "";
-  if (r.state === "new") return `<p class="review-badge"><span class="review-dot"></span>Awaiting review</p>`;
+  if (!r) return "";
+  const line = esc(reviewNote(r));
+  if (r.state === "reviewed") return `<p class="review-badge review-ok">${line}</p>`;
+  if (r.state === "new") return `<p class="review-badge"><span class="review-dot"></span>${line}</p>`;
   const word = (w) => w.op === "+" ? `<ins>${esc(w.text)}</ins>` : w.op === "-" ? `<del>${esc(w.text)}</del>` : esc(w.text);
   const row = (c) => c.op === "~"
     ? `<div class="rd-mod"><span class="sr-only">Edited: </span>${c.words.map(word).join("")}</div>`
@@ -555,27 +597,40 @@ function reviewBadge(r) {
   const all = r.changes || [], shown = all.slice(0, 40);
   const changes = shown.map(row).join("") + (all.length > shown.length ? `<p class="rd-more">and ${all.length - shown.length} more changed lines</p>` : "");
   const diff = changes ? `<details class="review-diff"><summary>What changed since then</summary>${changes}</details>` : "";
-  return `<div class="review-badge"><p><span class="review-dot"></span>Changed since ${esc(r.by || "someone")} reviewed it ${relativeDate(r.at)}</p>${diff}</div>`;
+  return `<div class="review-badge"><p><span class="review-dot"></span>${line}</p>${diff}</div>`;
 }
+function statusLine(r) {
+  return r ? `<p class="review-badge review-status">${esc(reviewNote(r))}</p>` : "";
+}
+// The staff home page opens with progress, then what changed since its review (that needs a second look),
+// then the pages never reviewed, folded away while there are many of them: when everything is new,
+// labelling each page "new" says nothing.
 function reviewQueue(pages) {
-  const waiting = pages.filter((p) => needsReview(p.review));
-  if (!waiting.length) return `<p class="review-queue review-clear">Every page is reviewed.</p>`;
-  const li = (p) => `<li><a href="${esc(p.outRel)}">${esc(p.title)}</a> <span class="rq-why">${p.review.state === "new" ? "new" : "changed"}</span></li>`;
-  return `<section class="review-queue" aria-label="Awaiting review"><p class="rq-title">Awaiting review (${waiting.length})</p><ul>${waiting.map(li).join("")}</ul></section>`;
+  const changed = pages.filter((p) => p.review?.state === "changed");
+  const fresh = pages.filter((p) => p.review?.state === "new");
+  if (!changed.length && !fresh.length) return `<p class="review-queue review-clear">Every page is reviewed.</p>`;
+  const done = pages.length - changed.length - fresh.length;
+  const li = (p) => `<li><a href="${esc(p.outRel)}">${esc(p.title)}</a></li>`;
+  const changedHtml = changed.length ? `<p class="rq-sub">Changed since review (${changed.length})</p><ul>${changed.map(li).join("")}</ul>` : "";
+  const freshHtml = fresh.length ? `<details class="rq-fresh"${fresh.length <= 10 ? " open" : ""}><summary>Not reviewed yet (${fresh.length})</summary><ul>${fresh.map(li).join("")}</ul></details>` : "";
+  return `<section class="review-queue" aria-label="Review progress"><p class="rq-title">Reviewed ${done} of ${pages.length} pages</p>`
+    + `<div class="rq-bar" role="progressbar" aria-label="Pages reviewed" aria-valuemin="0" aria-valuemax="${pages.length}" aria-valuenow="${done}"><span style="width:${Math.round((done / pages.length) * 100)}%"></span></div>`
+    + `${changedHtml}${freshHtml}</section>`;
 }
 const afterTitle = (body, html) => body.includes("</h1>") ? body.replace("</h1>", `</h1>\n${html}`) : html + body;
 const afterTagline = (body, html) => { const m = body.match(/<p class="tagline">[\s\S]*?<\/p>/); return m ? body.replace(m[0], m[0] + "\n" + html) : afterTitle(body, html); };
 
-function pageHtml({ title, tagline, body, theme, extraCss, depth, og, canonical, isIndex, siteTitle, logo, logoDark, editUrl, updated, created, twin, themeColor, themeColorDark, hasManifest, lang, langSwitch, hreflang, nav, isHome, graphJson, relatedPages, outRel, comments, hasMermaid, showGeneratorAttribution, showFooterActions, showRelatedPages, showCommitInfo, sidebar, review, jsonLd }) {
+function pageHtml({ title, tagline, body, headings, theme, extraCss, depth, og, canonical, isIndex, siteTitle, logo, logoDark, editUrl, updated, created, twin, themeColor, themeColorDark, hasManifest, lang, langSwitch, hreflang, nav, isHome, graphJson, relatedPages, outRel, comments, hasMermaid, showGeneratorAttribution, showFooterActions, showRelatedPages, showCommitInfo, sidebar, review, jsonLd }) {
   const prefix = "../".repeat(depth);
+  const onThisPage = onThisPageHtml(headings);
   // @import only works at the top of a stylesheet; custom CSS lands after the theme, so hoist its imports (web fonts) first.
   const imports = [];
   const rules = (theme.replace(/url\("fonts\//g, `url("${prefix}fonts/`) + (extraCss || "")).replace(/@import\s+(?:url\((?:"[^"]*"|'[^']*'|[^)]*)\)|"[^"]*"|'[^']*')[^;]*;/g, (m) => { imports.push(m); return ""; });
   const css = imports.join("") + rules;
-  const favicon = logo;
-  const iconType = (p) => p.endsWith(".svg") ? ' type="image/svg+xml"' : "";
+  const favicon = logo || logoDark;
+  const iconType = (p) => /\.svg(\?|$)/i.test(p || "") ? ' type="image/svg+xml"' : "";
   const icon = favicon
-    ? `<link rel="icon" href="${esc(favicon)}"${iconType(favicon)}${logoDark ? ' media="(prefers-color-scheme: light)"' : ""} />\n    ${logoDark ? `<link rel="icon" href="${esc(logoDark)}"${iconType(logoDark)} media="(prefers-color-scheme: dark)" />\n    ` : ""}`
+    ? `<link rel="icon" href="${esc(favicon)}"${iconType(favicon)}${logo && logoDark ? ' media="(prefers-color-scheme: light)"' : ""} />\n    ${logo && logoDark ? `<link rel="icon" href="${esc(logoDark)}"${iconType(logoDark)} media="(prefers-color-scheme: dark)" />\n    ` : ""}`
     : "";
   const ogTags = og ? `<meta property="og:image" content="${esc(og)}" />\n    <meta name="twitter:card" content="summary_large_image" />\n    ` : "";
   const canon = canonical ? `<link rel="canonical" href="${esc(canonical)}" />\n    ` : "";
@@ -583,10 +638,10 @@ function pageHtml({ title, tagline, body, theme, extraCss, depth, og, canonical,
     ? `<meta name="theme-color" content="${esc(themeColor)}"${themeColorDark ? ' media="(prefers-color-scheme: light)"' : ""} />\n    ${themeColorDark ? `<meta name="theme-color" content="${esc(themeColorDark)}" media="(prefers-color-scheme: dark)" />\n    ` : ""}`
     : "";
   const mani = hasManifest ? `<link rel="manifest" href="${prefix}manifest.json" />\n    ` : "";
-  const heroLogo = (isIndex || isHome) && logo
-    ? (logoDark
-        ? `<img class="logo logo-on-light" src="${esc(logo)}" width="84" height="84" alt="${esc(siteTitle)} logo" /><img class="logo logo-on-dark" src="${esc(logoDark)}" width="84" height="84" alt="" aria-hidden="true" />\n      `
-        : `<img class="logo" src="${esc(logo)}" width="84" height="84" alt="${esc(siteTitle)} logo" />\n      `)
+  const heroLogo = (isIndex || isHome) && (logo || logoDark)
+    ? (logo && logoDark
+        ? `<img class="logo logo-on-light" src="${esc(logo)}" alt="${esc(siteTitle)} logo" /><img class="logo logo-on-dark" src="${esc(logoDark)}" alt="${esc(siteTitle)} logo" />\n      `
+        : `<img class="logo" src="${esc(logo || logoDark)}" alt="${esc(siteTitle)} logo" />\n      `)
     : "";
   const home = nav || "";
   const gitLink = editUrl ? `<a href="${esc(editUrl)}">Edit on GitHub</a>` : "";
@@ -599,7 +654,6 @@ function pageHtml({ title, tagline, body, theme, extraCss, depth, og, canonical,
     : "";
   // Search and the knowledge graph live in the top-right controls, not the footer.
   const actions = showFooterActions ? `<div class="meta-actions">${[gitLink, copy].filter(Boolean).join(" · ")}</div>` : "";
-  if (review?.state === "reviewed") lines.unshift(`Reviewed ${relativeDate(review.at)} by ${esc(review.by || "unknown")}`);
   const metaBody = actions + lines.map((line) => `<div class="meta-line">${line}</div>`).join("") + madeWith;
   const meta = metaBody ? `\n      <footer class="meta">${metaBody}</footer>` : "";
   const graphIcon = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5.2 5.7 8 8m4.8-2.3L10 8m-1 2.2v2.3"/><circle cx="4" cy="4.5" r="2"/><circle cx="14" cy="4.5" r="2"/><circle cx="9" cy="14.5" r="2"/><circle cx="9" cy="9" r="1.7"/></svg>`;
@@ -981,13 +1035,63 @@ for (const p of document.querySelectorAll("pre.shiki")) {
   })();
 })();
 (() => {
+  // Accessible language switcher dropdown
+  const wrap = document.querySelector("[data-langswitch]");
+  if (!wrap) return;
+  const btn = wrap.querySelector(".langswitch-btn");
+  const menu = wrap.querySelector(".langswitch-menu");
+  const items = [...wrap.querySelectorAll(".langswitch-item")];
+  if (!btn || !menu || !items.length) return;
+  const isOpen = () => !menu.hidden;
+  const open = (focusIdx) => {
+    menu.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    if (focusIdx != null) items[(focusIdx + items.length) % items.length]?.focus();
+  };
+  const close = (returnFocus = false) => {
+    if (!isOpen()) return;
+    menu.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+    if (returnFocus) btn.focus();
+  };
+  btn.addEventListener("click", (e) => { e.preventDefault(); isOpen() ? close() : open(); });
+  btn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (isOpen()) close(true);
+      else {
+        const curIdx = items.findIndex((el) => el.getAttribute("aria-current") === "true");
+        open(curIdx >= 0 ? curIdx : 0);
+      }
+    } else if (e.key === "ArrowDown") { e.preventDefault(); open(0); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); open(items.length - 1); }
+    else if (e.key === "Escape" && isOpen()) { e.preventDefault(); close(true); }
+  });
+  menu.addEventListener("keydown", (e) => {
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") { e.preventDefault(); items[(idx + 1 + items.length) % items.length]?.focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); items[(idx - 1 + items.length) % items.length]?.focus(); }
+    else if (e.key === "Home") { e.preventDefault(); items[0]?.focus(); }
+    else if (e.key === "End") { e.preventDefault(); items[items.length - 1]?.focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); close(true); }
+    else if (e.key === "Enter" || e.key === " ") {
+      const item = items[idx];
+      if (!item) return;
+      e.preventDefault();
+      if (item.getAttribute("aria-current") === "true") close(true);
+      else item.click();
+    } else if (e.key === "Tab") close();
+  });
+  document.addEventListener("click", (e) => { if (isOpen() && !wrap.contains(e.target)) close(); });
+})();
+(() => {
   // Inline site search. Each hit deep-links to the heading that best matches the query.
-  const PREFIX = ${JSON.stringify(prefix)}, CURRENT = ${JSON.stringify(outRel)};
+  const PREFIX = ${JSON.stringify(prefix)}, CURRENT = ${JSON.stringify(outRel)}, SEARCH_OPTS = ${JSON.stringify(SEARCH_OPTS)};
   const box = document.querySelector(".docsearch");
   if (!box) return;
   const input = box.querySelector(".ds-input"), results = box.querySelector(".ds-results");
   const openers = document.querySelectorAll(".search-open");
-  let mini = null, loaded = false, hop = {}, active = -1, hitEls = [];
+  let mini = null, loading = null, hop = {}, active = -1, hitEls = [];
   const esc = (s) => (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   function computeHop() {
     try {
@@ -1011,14 +1115,27 @@ for (const p of document.querySelectorAll("pre.shiki")) {
     input.setAttribute("aria-activedescendant", hitEls[active].id);
     hitEls[active].scrollIntoView({ block: "nearest" });
   }
-  async function ensure() {
-    if (loaded) return; loaded = true; computeHop();
-    try {
-      const docs = await (await fetch(PREFIX + "search-index.json")).json();
-      const MS = window.MiniSearch;
-      mini = new MS({ fields: ["t", "k", "x"], storeFields: ["t", "d", "s", "id", "h", "x"], searchOptions: { boost: { t: 5, k: 3, x: 1 }, prefix: true, fuzzy: 0.2, combineWith: "AND" } });
-      mini.addAll(docs);
-    } catch (e) { show('<div class="ds-empty">Search works on the published site.</div>'); }
+  function ensure(silent = false) {
+    if (mini) return Promise.resolve();
+    if (!loading) {
+      loading = (async () => {
+        computeHop();
+        try {
+          const text = await (await fetch(PREFIX + "search-index.json")).text();
+          const MS = window.MiniSearch;
+          if (text.trimStart().startsWith("[")) {
+            mini = new MS(SEARCH_OPTS);
+            mini.addAll(JSON.parse(text));
+          } else {
+            mini = MS.loadJSON(text, SEARCH_OPTS);
+          }
+        } catch (e) {
+          loading = null;
+          if (!silent) show('<div class="ds-empty">Search works on the published site.</div>');
+        }
+      })();
+    }
+    return loading;
   }
   // pick the heading that shares the most query terms - that is the section to jump to
   function bestHeading(r, terms) {
@@ -1059,10 +1176,19 @@ for (const p of document.querySelectorAll("pre.shiki")) {
         + "</a>";
     }).join(""));
   }
-  function openPanel() { box.hidden = false; ensure().then(() => { input.focus(); if (input.value.trim()) run(input.value); }); }
+  function openPanel() { box.hidden = false; input.focus(); ensure().then(() => { if (input.value.trim()) run(input.value); }); }
   function closePanel() { box.hidden = true; hide(); }
-  openers.forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); box.hidden ? openPanel() : closePanel(); }));
-  input.addEventListener("input", () => { if (loaded) run(input.value); else ensure().then(() => run(input.value)); });
+  openers.forEach((b) => {
+    b.addEventListener("click", (e) => { e.preventDefault(); box.hidden ? openPanel() : closePanel(); });
+    b.addEventListener("pointerenter", () => ensure(true), { once: true });
+    b.addEventListener("focus", () => ensure(true), { once: true });
+  });
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    const warm = () => ensure(true);
+    if (typeof requestIdleCallback === "function") requestIdleCallback(warm, { timeout: 2000 });
+    else setTimeout(warm, 800);
+  }
+  input.addEventListener("input", () => { if (mini) run(input.value); else ensure().then(() => run(input.value)); });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { closePanel(); return; }
     if (e.key === "ArrowDown" && hitEls.length) { e.preventDefault(); activate(active + 1); }
@@ -1100,6 +1226,49 @@ for (const p of document.querySelectorAll("pre.shiki")) {
   for (const t of sb.querySelectorAll(".sb-twist, .sb-head")) t.onclick = () => { const open = (t.closest(".sb-row") || t).nextElementSibling.classList.toggle("open"); t.setAttribute("aria-expanded", String(open)); };
   addEventListener("pagehide", () => { try { sessionStorage.setItem("f2w.sb", JSON.stringify({ top: sb.scrollTop, closed: [...sb.querySelectorAll('.sb-head[aria-expanded="false"]')].map((h) => h.textContent) })); } catch (e) {} });
 })();
+(() => {
+  // Right-side "On this page" scroll spy: highlight the heading currently in view.
+  const nav = document.querySelector(".on-this-page");
+  if (!nav) return;
+  const items = [...nav.querySelectorAll('a[href^="#"]')]
+    .map((a) => ({ a, el: document.getElementById(a.getAttribute("href").slice(1)) }))
+    .filter((x) => x.el);
+  if (!items.length) return;
+  let current = null, pending = false;
+  const setActive = (id) => {
+    if (id === current) return;
+    current = id;
+    for (const { a, el } of items) {
+      const on = el.id === id;
+      a.classList.toggle("active", on);
+      if (on) a.setAttribute("aria-current", "location");
+      else a.removeAttribute("aria-current");
+    }
+  };
+  const update = () => {
+    pending = false;
+    const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+    if (atBottom && items[0].el.getBoundingClientRect().top < window.innerHeight) {
+      setActive(items[items.length - 1].el.id);
+      return;
+    }
+    let active = items[0].el.id;
+    for (const { el } of items) {
+      if (el.getBoundingClientRect().top <= 120) active = el.id;
+      else break;
+    }
+    setActive(active);
+  };
+  const schedule = () => { if (!pending) { pending = true; requestAnimationFrame(update); } };
+  if (typeof IntersectionObserver !== "undefined") {
+    const io = new IntersectionObserver(schedule, { rootMargin: "0px 0px -75% 0px" });
+    for (const { el } of items) io.observe(el);
+  }
+  addEventListener("scroll", schedule, { passive: true });
+  addEventListener("resize", schedule, { passive: true });
+  addEventListener("hashchange", schedule);
+  update();
+})();
 </script>`;
   return `<!DOCTYPE html>
 <html lang="${esc(lang || "en")}">
@@ -1117,11 +1286,16 @@ ${css}
     </style>${sidebar ? `
     <script>try{if(matchMedia("(min-width: 1200px)").matches&&localStorage.getItem("f2w.sidebar")!=="closed")document.documentElement.classList.add("sb-open")}catch(e){}</script>` : ""}
   </head>
-  <body>
+  <body${onThisPage ? ' class="has-otp"' : ""}>
     ${sidebar ? `<button type="button" class="ds-toggle sb-toggle" aria-label="Pages" title="Pages" aria-controls="sidebar" aria-expanded="false"><svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><line x1="2" y1="4" x2="14" y2="4"/><line x1="2" y1="8" x2="14" y2="8"/><line x1="2" y1="12" x2="14" y2="12"/></svg></button><div class="sb-backdrop"></div>${sidebar}` : ""}
-    <main class="wrap">
+    ${onThisPage ? `<div class="page-layout">
+      <main class="wrap">
+        ${topRight}${home}${heroLogo}${body}${localGraph}${commentsHtml}${meta}
+      </main>
+      ${onThisPage}
+    </div>` : `<main class="wrap">
       ${topRight}${home}${heroLogo}${body}${localGraph}${commentsHtml}${meta}
-    </main>
+    </main>`}
     ${searchPanel}
     ${graphModal}
     <script src="${prefix}d3-force.js"></script>
@@ -1159,7 +1333,7 @@ async function buildSidebarTree(root, pages) {
   const home = pages.find((p) => p.isIndex) || pages[0];
   const byMd = new Map(pages.map((p) => [p.mdRel, p]));
   const placed = new Set([home.outRel]);
-  const item = (title, page) => ({ title: title || page.title, outRel: page.outRel, children: [], awaiting: needsReview(page.review) });
+  const item = (title, page) => ({ title: title || page.title, outRel: page.outRel, children: [], awaiting: flagged(page.review) });
   const explicit = join(root, posix.dirname(home.mdRel), "sidebar.json");
   if (existsSync(explicit)) {
     const conv = (entries) => (entries || []).map((e) => {
@@ -1255,11 +1429,12 @@ async function build(root, { serve = false } = {}) {
   const altRe = altLocales.length
     ? new RegExp(`\\.(${altLocales.map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\.md$`, "i")
     : null;
+  const localeByLower = new Map(localeList.map((l) => [l.code.toLowerCase(), l.code]));
   const localeInfo = (mdRel) => {
-    if (altRe) { const m = mdRel.match(altRe); if (m) return { locale: m[1], baseRel: mdRel.replace(altRe, ".md") }; }
+    if (altRe) { const m = mdRel.match(altRe); if (m) return { locale: localeByLower.get(m[1].toLowerCase()) || m[1], baseRel: mdRel.replace(altRe, ".md") }; }
     return { locale: defaultLocale, baseRel: mdRel };
   };
-  const cfg = { title: manifest?.name || manifest?.short_name, description: manifest?.description, logo: manifest ? pickIcon(manifest.icons) : null, logoDark: ext.logo_dark || null };
+  const cfg = { title: manifest?.name || manifest?.short_name, description: manifest?.description, logo: normalizeAssetPath(manifest ? pickIcon(manifest.icons) : null), logoDark: normalizeAssetPath(ext.logo_dark || null) };
   const base = baseUrl || ext.baseUrl?.replace(/\/$/, "") || null;
   const override = manifest ? await manifestCss(manifest, ext, root) : "";
 
@@ -1297,23 +1472,39 @@ async function build(root, { serve = false } = {}) {
   const allMd = markdownFiles(root, outDir);
   checkLinks(pages, (rel) => existsSync(join(root, rel)), allMd, diag.report);
   unlinkedFiles(allMd, seen, (rel) => !!altRe && altRe.test(rel), diag.report);
+  const lintRules = await loadLintRules(manifest, lintConfigPaths, root, diag.report);
+  runLintRules(pages, lintRules, diag.report);
 
   // Review markers are off unless --review asks for them, so a published site never shows
-  // them by accident. --mark-reviewed records state either way, before rendering, so pages
-  // just marked already read as reviewed when the markers are on.
-  let reviews = reviewFlag || toMark.length ? (await loadReviews(root)) ?? { version: 1, pages: {} } : null;
+  // them by accident. --mark-reviewed records state in front matter and reviewed.json
+  // before rendering, so pages just marked already read as reviewed when markers are on.
+  const hasReviewMeta = pages.some((p) => hasReviewFrontMatter(p.fm));
+  const hasReviewFile = existsSync(join(root, REVIEW_FILE));
+  const trackReviews = reviewFlag || statusFlag || requireReview || hasReviewMeta || hasReviewFile;
+  let reviews = trackReviews || toMark.length ? (await loadReviews(root)) ?? { version: 1, pages: {} } : null;
   if (toMark.length && checkOnly) console.warn(`  --mark-reviewed ignored: --check never writes`);
   else if (toMark.length) {
     const by = flag("--reviewer") || (await gitOut(["-C", root, "config", "user.name"])) || process.env.USER || "unknown";
+    const today = new Date().toISOString().slice(0, 10);
     const byRel = new Map(pages.map((p) => [p.mdRel, p]));
     for (const want of toMark) {
       const picked = want === "all" ? pages : [byRel.get(posix.normalize(want))].filter(Boolean);
       if (!picked.length) console.warn(`  --mark-reviewed: ${want} is not a page of the site`);
-      for (const p of picked) mark(reviews, p.mdRel, p.raw, by);
+      for (const p of picked) {
+        const updatedRaw = updateFrontMatter(p.raw, { reviewed_by: by, reviewed_at: today, review_hash: fingerprint(p.src) });
+        await write(join(root, p.mdRel), updatedRaw);
+        p.raw = updatedRaw;
+        p.fm = parseFrontMatter(updatedRaw).data;
+        mark(reviews, p.mdRel, updatedRaw, by, today);
+      }
     }
     await saveReviews(root, reviews);
   }
-  if (reviews && reviewFlag) for (const p of pages) p.review = reviewState(reviews, p.mdRel, p.raw);
+  if (trackReviews) {
+    const evaluated = pages.map((p) => ({ mdRel: p.mdRel, review: reviewState(reviews, p.mdRel, p.raw) }));
+    if (reviewFlag || statusFlag) for (let i = 0; i < pages.length; i++) pages[i].review = evaluated[i].review;
+    checkReviews(evaluated, requireReview ? "error" : "warn", formatReviewDate, diag.report);
+  }
 
   if (!pages.some((p) => outName(p.mdRel) === "index.html")) pages[0].asIndex = true;
   const siteTitle = cfg.title || (pages.find((p) => p.asIndex || outName(p.mdRel) === "index.html") ?? pages[0]).title;
@@ -1328,8 +1519,8 @@ async function build(root, { serve = false } = {}) {
     pg.depth = pg.outRel.split("/").length - 1;
     pg.twinRel = pg.outRel.replace(/\.html$/, ".md");
     pg.twin = posix.basename(pg.twinRel);
-    pg.logo = cfg.logo ? "../".repeat(pg.depth) + cfg.logo : null;
-    pg.logoDark = cfg.logoDark ? "../".repeat(pg.depth) + cfg.logoDark : null;
+    pg.logo = cfg.logo ? (isExternalUrl(cfg.logo) ? cfg.logo : "../".repeat(pg.depth) + cfg.logo) : null;
+    pg.logoDark = cfg.logoDark ? (isExternalUrl(cfg.logoDark) ? cfg.logoDark : "../".repeat(pg.depth) + cfg.logoDark) : null;
     if (pg.isIndex && cfg.description) pg.tagline = cfg.description;
     pg.ogFile = pg.isIndex ? "og.png" : posix.basename(pg.outRel).replace(/\.html$/, ".og.png");
     pg.makeOg = !serve && (base || pg.isIndex);
@@ -1352,14 +1543,15 @@ async function build(root, { serve = false } = {}) {
   const switcherFor = (pg) => {
     if (localeList.length < 2) return "";
     const prefix = "../".repeat(pg.depth);
+    const currentLocale = localeList.find((L) => L.code === pg.locale) || localeList[0];
+    const currentLabel = esc(currentLocale.label || currentLocale.code);
     const items = localeList.map((L) => {
       const out = byBaseLocale.get(pg.baseRel)?.get(L.code) ?? localeHome[L.code];
       const label = esc(L.label || L.code);
-      return L.code === pg.locale
-        ? `<span class="lang current" aria-current="page" lang="${esc(L.code)}">${label}</span>`
-        : `<a class="lang" href="${esc(prefix + out)}" hreflang="${esc(L.code)}" lang="${esc(L.code)}">${label}</a>`;
+      const isCurrent = L.code === pg.locale;
+      return `<li role="none"><a class="langswitch-item${isCurrent ? " current" : ""}" role="menuitem" tabindex="-1" href="${esc(prefix + out)}" hreflang="${esc(L.code)}" lang="${esc(L.code)}"${isCurrent ? ' aria-current="true"' : ""}><span class="langswitch-text">${label}</span><span class="langswitch-check" aria-hidden="true">${isCurrent ? "✓" : ""}</span></a></li>`;
     }).join("");
-    return `<nav class="langswitch" aria-label="Language">${items}</nav>`;
+    return `<div class="langswitch" data-langswitch><button type="button" class="langswitch-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="langswitch-menu" aria-label="Language: ${currentLabel}"><span class="langswitch-label">${currentLabel}</span><svg class="langswitch-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3"/></svg></button><ul class="langswitch-menu" id="langswitch-menu" role="menu" aria-label="Language" hidden>${items}</ul></div>`;
   };
   const hreflangFor = (pg) => {
     if (localeList.length < 2 || !base) return "";
@@ -1439,9 +1631,12 @@ async function build(root, { serve = false } = {}) {
     }
     p.relatedPages = [...groups].map(([label, groupPages]) => ({ label, pages: groupPages }));
   }
-  // search index (served via dist; MiniSearch builds from it client-side)
+  // search index (pre-serialized MiniSearch index so the browser loads it instantly via loadJSON)
   const searchDocs = graphPages.map((p) => ({ id: p.outRel, t: p.title, k: docHeadings(p.src), x: docText(p.src, 5000), d: firstPara(p.src) || ogTagline(p.tagline || ""), s: docSection(p.outRel), h: docHeadingsAnchored(p.src) }));
-  await write(join(outDir, "search-index.json"), JSON.stringify(searchDocs));
+  const MiniSearch = await loadMiniSearch();
+  const miniIndex = new MiniSearch(SEARCH_OPTS);
+  miniIndex.addAll(searchDocs);
+  await write(join(outDir, "search-index.json"), JSON.stringify(miniIndex));
 
   // giscus comments: opt-in via manifest.readme_site.comments; theme auto-derived from brand colours
   const commentsCfg = ext.comments && ext.comments.repo ? ext.comments : null;
@@ -1465,13 +1660,17 @@ async function build(root, { serve = false } = {}) {
     commentsOut = { ...commentsCfg, themeUrl };
   }
 
+  quietNew = pages.filter((p) => p.review?.state === "new").length * 2 > pages.length;
   const sidebarTree = showSidebar ? await buildSidebarTree(root, pages.filter((p) => p.locale === defaultLocale)) : null;
-  if (sidebarTree) sidebarTree.homeAwaiting = needsReview(pages.find((p) => p.isIndex)?.review);
+  if (sidebarTree) sidebarTree.homeAwaiting = flagged(pages.find((p) => p.isIndex)?.review);
   const reviewing = pages.some((p) => p.review);
   for (const pg of pages) {
     if (reviewing) {
-      pg.body = afterTitle(pg.body, reviewBadge(pg.review));
-      if (pg.isIndex) pg.body = afterTagline(pg.body, reviewQueue(pages.filter((p) => p.locale === pg.locale)));
+      // The staff review server swaps this marker for its Mark reviewed button; the hash is the
+      // body the reviewer is looking at, so a page that changes meanwhile cannot be marked.
+      const markHook = reviewFlag && process.env.F2W_REVIEW_ACTIONS === "1" && needsReview(pg.review) ? `\n<!--f2w:mark file="${encodeURIComponent(pg.mdRel)}" hash="${fingerprint(pg.src)}"-->` : "";
+      pg.body = afterTitle(pg.body, (reviewFlag ? reviewBadge(pg.review) : statusLine(pg.review)) + markHook);
+      if (pg.isIndex && reviewFlag) pg.body = afterTagline(pg.body, reviewQueue(pages.filter((p) => p.locale === pg.locale)));
     }
     pg.jsonLd = pg.canonical ? JSON.stringify({
       "@context": "https://schema.org", "@type": pg.isIndex ? "WebSite" : "WebPage", name: pg.title,
@@ -1492,8 +1691,16 @@ async function build(root, { serve = false } = {}) {
     const from = join(root, a);
     if (existsSync(from)) { await copy(from, join(outDir, a)); copied++; } // a missing one is a check finding
   }
-  if (cfg.logo && existsSync(join(root, cfg.logo))) await copy(join(root, cfg.logo), join(outDir, cfg.logo));
-  if (cfg.logoDark && existsSync(join(root, cfg.logoDark))) await copy(join(root, cfg.logoDark), join(outDir, cfg.logoDark));
+  const copyLogo = async (logoPath) => {
+    if (!logoPath || isExternalUrl(logoPath)) return;
+    const clean = logoPath.split("?")[0].split("#")[0];
+    const fromRoot = join(root, clean);
+    const fromManifest = manifest?.__path ? join(dirname(manifest.__path), clean) : null;
+    const src = existsSync(fromRoot) ? fromRoot : (fromManifest && existsSync(fromManifest) ? fromManifest : null);
+    if (src) await copy(src, join(outDir, clean));
+  };
+  await copyLogo(cfg.logo);
+  await copyLogo(cfg.logoDark);
   if (manifest) await copy(manifest.__path, join(outDir, "manifest.json"));
   for (const f of ["lexend-400.woff2", "lexend-700.woff2", "lexend-OFL.txt"])
     await copy(font(f), join(outDir, "fonts", f));
@@ -1529,6 +1736,10 @@ async function build(root, { serve = false } = {}) {
   }
   await write(join(outDir, "llms.txt"), llmsTxt(pages, { siteTitle, base, defaultLocale }));
   await write(join(outDir, "llms-full.txt"), llmsFullTxt(pages, { base, defaultLocale }));
+  const builtPages = new Set(pages.map((p) => p.outRel));
+  const manifestRel = manifest?.__path ? relative(root, manifest.__path).replace(/\\/g, "/") : "manifest.json";
+  const redirectEntries = resolveRedirects(manifest, builtPages, diag.report, { manifestFile: manifestRel, manifestRaw: manifest?.__raw || "" });
+  await emitRedirects(outDir, redirectEntries, base);
   const review = reviewing ? {
     awaiting: pages.filter((p) => needsReview(p.review)).map((p) => ({ file: p.mdRel, state: p.review.state })),
     reviewed: pages.filter((p) => p.review?.state === "reviewed").length,
@@ -1545,6 +1756,7 @@ function sourceSig(root) {
   const inOut = r && r !== ".." && !r.startsWith("../") && !r.startsWith("/") ? r : null;
   try { s += statSync(themePath).mtimeMs; } catch {}
   try { if (manifestArg) s += statSync(resolve(root, manifestArg)).mtimeMs; } catch {}
+  for (const p of lintConfigPaths) { try { s += statSync(resolveLintConfigPath(p, root)).mtimeMs; } catch {} }
   try {
     for (const f of readdirSync(root, { recursive: true })) {
       if (typeof f !== "string") continue;
@@ -1558,6 +1770,10 @@ function sourceSig(root) {
   return Math.round(s);
 }
 
+if (argv.includes("--review-server")) {
+  const { runFromCli } = await import("./review-server.ts");
+  await runFromCli({ dir: resolve(target), port, argv });
+} else {
 const root = await resolveRoot();
 
 if (argv.includes("--serve")) {
@@ -1608,4 +1824,5 @@ if (argv.includes("--serve")) {
   if (r.diagnostics.length) console.warn(formatPretty(r.diagnostics));
   if (r.review) console.log(`review: ${r.review.awaiting.length} awaiting, ${r.review.reviewed} reviewed (${REVIEW_FILE})`);
   console.log(`done: ${outDir} (${r.pages} pages, ${r.assets} assets)`);
+}
 }

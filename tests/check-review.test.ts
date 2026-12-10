@@ -107,30 +107,38 @@ test("review marking: awaiting until marked, changed after an edit, with what ch
   expect(store.pages["access.md"].hash).toStartWith("sha256:");
 
   const home = await Bun.file(join(out, "index.html")).text();
-  expect(home).toContain('<p class="rq-title">Awaiting review (2)</p>');
-  expect(home).toContain('<a href="index.html">Handbook</a> <span class="rq-why">new</span>');
-  expect(home).toContain('<a href="team.html">Team</a>');
-  expect(home).not.toContain('<a href="access.html">Access</a> <span class="rq-why">');
-  expect(home).toContain('Team<span class="review-dot" title="Awaiting review">');
+  // Staff home: progress first, then the pages never reviewed, with no "new" label on each.
+  const queue = home.match(/<section class="review-queue"[\s\S]*?<\/section>/)![0];
+  expect(queue).toContain('<p class="rq-title">Reviewed 1 of 3 pages</p>');
+  expect(queue).toContain('<summary>Not reviewed yet (2)</summary>');
+  expect(queue).toContain('<li><a href="index.html">Handbook</a></li>');
+  expect(queue).toContain('<li><a href="team.html">Team</a></li>');
+  expect(queue).not.toContain('href="access.html"');
+  expect(queue).not.toContain("rq-why");
+  // Two of three pages never reviewed: that is the fresh start, so the sidebar carries no dots for them.
+  expect(home).not.toContain('<span class="review-dot" title="Awaiting review">');
   const access = await Bun.file(join(out, "access.html")).text();
-  expect(access).not.toContain('class="review-badge"');
-  expect(access).toContain("Reviewed less than a minute ago by Sameer");
-  expect(await Bun.file(join(out, "team.html")).text()).toContain('<p class="review-badge"><span class="review-dot"></span>Awaiting review</p>');
-  expect(await Bun.file(join(out, "team.md")).text()).toStartWith("> Documentation index: llms.txt\n> Fetch it to find every page of this site.\n> Review status: Awaiting review: no person has checked this page yet.\n\n# Team");
+  expect(access).toContain('<p class="review-badge review-ok">Reviewed by Sameer on ');
+  expect(access).not.toContain('<span class="review-dot"></span>');
+  expect(await Bun.file(join(out, "team.html")).text()).toContain('<p class="review-badge"><span class="review-dot"></span>Not reviewed yet</p>');
+  expect(await Bun.file(join(out, "team.md")).text()).toStartWith("> Documentation index: llms.txt\n> Fetch it to find every page of this site.\n> Review status: Not reviewed yet\n\n# Team");
   expect(await Bun.file(join(out, "access.md")).text()).toContain("> Review status: Reviewed by Sameer on ");
   const llms = await Bun.file(join(out, "llms.txt")).text();
-  expect(llms).toContain("- [Team](team.md): Awaiting review. Five people.");
-  expect(llms).toContain("- [Access](access.md): Ask Sam for keys.");
+  expect(llms).toContain("- [Team](team.md): Not reviewed yet. Five people.");
+  expect(llms).toContain("- [Access](access.md): Reviewed by Sameer on ");
   expect(await Bun.file(join(out, "llms-full.txt")).text()).not.toContain("Review status");
 
   // Whitespace is not an edit; a changed paragraph is.
   await Bun.write(join(docs, "access.md"), "# Access\n\nAsk Sam for keys.   \n\n\n\nKeys rotate monthly.\n");
   await run(docs, "--out", out, "--review");
-  expect(await Bun.file(join(out, "access.html")).text()).not.toContain('class="review-badge"');
+  expect(await Bun.file(join(out, "access.html")).text()).toContain('<p class="review-badge review-ok">Reviewed by Sameer on ');
   await Bun.write(join(docs, "access.md"), "# Access\n\nAsk Sam for keys.\n\nKeys rotate weekly.\n");
   await run(docs, "--out", out, "--review");
   const changed = await Bun.file(join(out, "access.html")).text();
-  expect(changed).toContain("Changed since Sameer reviewed it less than a minute ago");
+  expect(changed).toContain("Changed since Sameer's review on ");
+  // A page that changed since its review always gets its dot and heads the staff list.
+  expect(changed).toContain('Access<span class="review-dot" title="Awaiting review">');
+  expect(await Bun.file(join(out, "index.html")).text()).toContain('<p class="rq-sub">Changed since review (1)</p><ul><li><a href="access.html">Access</a></li></ul>');
   expect(changed).toContain('<div class="rd-mod"><span class="sr-only">Edited: </span>Keys rotate <del>monthly.</del><ins>weekly.</ins></div>');
   await Bun.write(join(docs, "access.md"), "# Access\n\nAsk Sam for keys.\n\nKeys rotate weekly.\n\nA wholly new paragraph.\n");
   await run(docs, "--out", out, "--review");

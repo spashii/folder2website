@@ -20,6 +20,7 @@
     "shiki": "^4.2.0"
   },
   "devDependencies": {
-    "@fontsource/lexend": "^5.2.11"
+    "@fontsource/lexend": "^5.2.11",
+    "wrangler": "^4.173.1"
   }
 }

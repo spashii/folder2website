@@ -5,16 +5,15 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { parseFrontMatter, stripFrontMatter } from "./frontmatter.ts";
+import { type Change, type ReviewState, type Word, formatReviewDate, normalize, reviewNote } from "./review-core.ts";
+export { formatReviewDate, reviewNote, type Change, type ReviewState, type Word };
 
 export const REVIEW_FILE = "reviewed.json";
 export type ReviewEntry = { hash: string; at: string; by: string; text: string };
-export type Change = { op: "-" | "+" | "~"; text: string; words?: Word[] };
-export type ReviewState = { state: "reviewed" | "changed" | "new"; at?: string; by?: string; changes?: Change[] };
-type Store = { version: 1; pages: Record<string, ReviewEntry> };
+export type Store = { version: 1; pages: Record<string, ReviewEntry> };
 
-// Trailing spaces, line endings and runs of blank lines are not edits a reviewer needs to see.
-const normalize = (s: string) => s.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
-export const fingerprint = (s: string) => "sha256:" + createHash("sha256").update(normalize(s)).digest("hex");
+export const fingerprint = (s: string) => "sha256:" + createHash("sha256").update(normalize(stripFrontMatter(s))).digest("hex");
 
 export async function loadReviews(root: string): Promise<Store | null> {
   const p = join(root, REVIEW_FILE);
@@ -33,12 +32,12 @@ export async function saveReviews(root: string, store: Store) {
 }
 
 export function mark(store: Store, rel: string, raw: string, by: string, at = new Date().toISOString()) {
-  store.pages[rel] = { hash: fingerprint(raw), at, by, text: normalize(raw) };
+  const body = stripFrontMatter(raw);
+  store.pages[rel] = { hash: fingerprint(body), at, by, text: normalize(body) };
 }
 
 // Line-level difference, and inside a line that was edited rather than replaced, word-level:
 // a reviewer should see the one sentence an agent added, not a whole table struck out.
-export type Word = { op: "=" | "-" | "+"; text: string };
 function lcsOps<T>(a: T[], b: T[]) {
   const n = a.length, m = b.length;
   const lcs = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
@@ -92,19 +91,23 @@ function lineDiff(before: string, after: string) {
   return changes;
 }
 
-export function reviewState(store: Store, rel: string, raw: string): ReviewState {
-  const e = store.pages[rel];
-  if (!e) return { state: "new" };
-  if (e.hash === fingerprint(raw)) return { state: "reviewed", at: e.at, by: e.by };
-  return { state: "changed", at: e.at, by: e.by, changes: e.text ? lineDiff(e.text, normalize(raw)) : undefined };
+export function reviewState(store: Store | null, rel: string, raw: string): ReviewState {
+  const { data: fm, body } = parseFrontMatter(raw);
+  const generatedBy = fm.generated_by || undefined;
+  const currentHash = fingerprint(body);
+  const currentNorm = normalize(body);
+  const e = store?.pages?.[rel];
+  if (fm.reviewed_by || fm.review_hash) {
+    const by = fm.reviewed_by || e?.by;
+    const at = fm.reviewed_at || e?.at;
+    if (fm.review_hash && fm.review_hash === currentHash) {
+      return { state: "reviewed", at, by, ...(generatedBy ? { generatedBy } : {}) };
+    }
+    return { state: "changed", at, by, changes: e?.text ? lineDiff(e.text, currentNorm) : undefined, ...(generatedBy ? { generatedBy } : {}) };
+  }
+  if (!e) return { state: "new", ...(generatedBy ? { generatedBy } : {}) };
+  if (e.hash === currentHash) return { state: "reviewed", at: e.at, by: e.by, ...(generatedBy ? { generatedBy } : {}) };
+  return { state: "changed", at: e.at, by: e.by, changes: e.text ? lineDiff(e.text, currentNorm) : undefined, ...(generatedBy ? { generatedBy } : {}) };
 }
 
 export const needsReview = (r?: ReviewState) => !!r && r.state !== "reviewed";
-const day = (iso?: string) => (iso || "").slice(0, 10);
-
-// The line an agent reads at the top of a page's markdown, and beside it in llms.txt.
-export function reviewNote(r: ReviewState) {
-  if (r.state === "new") return "Awaiting review: no person has checked this page yet.";
-  if (r.state === "changed") return `Awaiting review: changed since ${r.by || "a person"} reviewed it on ${day(r.at)}.`;
-  return `Reviewed by ${r.by || "a person"} on ${day(r.at)}.`;
-}

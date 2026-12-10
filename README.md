@@ -6,7 +6,7 @@ Build a static site from a repo or markdown folder.
 - Follows local markdown links recursively.
 - Copies referenced assets.
 - Writes HTML and markdown twins to `site/`.
-- No frontmatter.
+- Optional YAML front matter (for review metadata and page overrides).
 
 ## Run
 
@@ -46,11 +46,25 @@ GITHUB_TOKEN=github_pat_... bunx github:spashii/folder2website#main owner/repo
 - `--check`: check the folder instead of building it. Exits 1 on errors. See
   [Check](#check).
 - `--json`: with `--check`, print the findings as JSON.
-- `--review`: show review markers. Off by default. See [Review](#review).
-- `--mark-reviewed <file.md>`: record that a person reviewed this page, with
-  or without `--review`. Repeatable. `all` marks every page.
+- `--lint-config <path>`: load extra content lint rules from a JSON file
+  outside the repo. Repeatable; merged with `manifest.json` lint rules. See
+  [`docs/manifest.md`](docs/manifest.md#lint).
+- `--review`: show quiet review status lines and review markers. Off by default.
+  See [Review](#review).
+- `--review-status`: the reader view of review. Each page shows only its status
+  line, such as `Automatically generated · Not reviewed by a human yet`, with no
+  dots, awaiting list or diffs. Use it for the published site and `--review` for
+  the staff copy.
+- `--require-review`: with `--check`, fail (exit 1) when any page is unreviewed
+  or changed since review.
+- `--mark-reviewed <file.md>`: record that a person reviewed this page in its
+  YAML front matter and `reviewed.json`, with or without `--review`. Repeatable.
+  `all` marks every page.
 - `--reviewer <name>`: the name stored with a mark. Default: `git config
   user.name`, then `$USER`.
+- `--review-server`: serve a folder built by `review-build.ts` as a local
+  preview of the serverless staff review. Configured by environment variables.
+  See [Serverless staff review](#serverless-staff-review).
 - `--serve`: live preview.
 - `--port <n>`: live preview port. Default: `4321`.
 
@@ -73,6 +87,9 @@ GITHUB_TOKEN=github_pat_... bunx github:spashii/folder2website#main owner/repo
 - With `--base-url`, the output includes `sitemap.xml` and `robots.txt`, and
   every page carries schema.org JSON-LD (`WebSite` for the home page, `WebPage`
   otherwise).
+- With `redirects` in `manifest.json`, static HTML redirect pages (with
+  relative URLs safe under subfolders) and a root `_redirects` file are
+  written. See [`docs/manifest.md`](docs/manifest.md#redirects).
 
 ## Check
 
@@ -92,9 +109,15 @@ README.md:6:10  error  f2w/broken-link
 ```
 
 Errors: `broken-link`, `broken-anchor` (only H2 and H3 headings get anchors),
-`missing-asset`, `plantuml-failed`, `sidebar-entry`. Warnings: `outside-folder`,
+`missing-asset`, `plantuml-failed`, `sidebar-entry`, `redirect-target-missing`,
+`redirect-shadows-page`. Warnings: `outside-folder`,
 `unlinked-file` (a markdown file no page links to; folders starting with `_`
-or `.` are skipped), `single-h1`, `heading-hierarchy`, `code-block-lang`.
+or `.` are skipped), `single-h1`, `heading-hierarchy`, `code-block-lang`, and
+(when review tracking is active) `unreviewed` and `changed-since-review`
+(promoted to errors with `--require-review`). Custom content lint rules
+(`lint/<id>`, `lint/forbidden`, `lint/required`) can be configured in
+`manifest.json` or via `--lint-config <path>`; see
+[`docs/manifest.md`](docs/manifest.md#lint).
 
 The JSON is `{ version, summary, diagnostics }`, plus `review` with
 `--review`, so an agent can fix the findings and run it again.
@@ -102,24 +125,159 @@ The JSON is `{ version, summary, diagnostics }`, plus `review` with
 ## Review
 
 For drafts an agent writes and a person reads. Off by default; `--review` turns
-it on. `reviewed.json`, beside the home page, records each reviewed page with a
-fingerprint of its text. A page with no entry, or whose text changed since,
-reads as awaiting review:
+it on. Pages may carry optional YAML front matter between `---` lines:
 
-- a line under its title, and for a changed page, what changed since the
-  review, down to the words;
-- a dot beside it in the sidebar;
+```yaml
+---
+generated_by: docs generator
+reviewed_by: Alex Doe
+reviewed_at: 2026-12-10
+review_hash: sha256:...
+---
+```
+
+Front matter is always stripped from HTML, markdown twins, search, and
+`llms-full.txt`, even when `--review` is off. A page is `reviewed` only when
+`review_hash` matches its current body (excluding front matter and whitespace).
+`reviewed.json` beside the home page continues to work for existing sites and
+stores body snapshots for word/line diffs; front matter takes precedence when
+`reviewed_by` or `review_hash` is set.
+
+With `--review-status`, readers see only the status line under each title.
+When `--review` is on, staff see each page with:
+
+- a quiet status line under its title. A page with `generated_by` reads
+  `Automatically generated · Not reviewed by a human yet`, then
+  `Automatically generated · Reviewed by Alex Doe on 10 Dec 2026`, or
+  `Automatically generated · Changed since Alex Doe's review on 10 Dec 2026`.
+  The value of `generated_by` is kept as a record and not shown. Pages without
+  it read `Not reviewed yet` or `Reviewed by ...`. Changed pages also show
+  word-level diffs;
+- a dot beside unreviewed or changed pages in the sidebar;
 - a list of every page awaiting review on the home page;
-- a note in its markdown twin and in `llms.txt`, so agents know a person has
-  not checked it.
+- the same status line in its markdown twin and in `llms.txt`, so agents know.
 
 Whitespace changes do not count. Nothing depends on git, so a plain folder works.
+`--mark-reviewed` writes `reviewed_by`, `reviewed_at`, and `review_hash` into
+each marked file's front matter (preserving existing keys like `generated_by`)
+and updates `reviewed.json`.
 
 ```sh
 bunx github:spashii/folder2website#main . --review
 bunx github:spashii/folder2website#main . --review --mark-reviewed access.md
-bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer Sameer
+bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer "Alex Doe"
+bunx github:spashii/folder2website#main . --check --require-review
 ```
+
+## Serverless staff review
+
+Readers get the published site with the quiet status line. Staff get a
+signed-in copy of the `--review` view where every new or changed page has a
+**Mark reviewed** button. Both run on one Cloudflare Worker with no server to
+keep up:
+
+- `/` is the reader site (`--review-status`), open to anyone.
+- `/review/` is the staff site (`--review`). Every request needs a GitHub
+  sign-in, and only people with write access to the docs repo (and, when
+  `F2W_REVIEW_ORG` is set, members of that org) get in. Access is checked again
+  every ten minutes and before each mark.
+- A tap sends the page and the fingerprint of the text the reviewer saw. The
+  Worker merges the base branch into `docs-review/marks`, reads the page there
+  from GitHub, and refuses the mark if the text changed. Otherwise it writes
+  `reviewed_by` (GitHub display name, or login), `reviewed_at` and
+  `review_hash` into the page's front matter, keeping its other keys, commits
+  that to `docs-review/marks` with the reviewer's own token, and opens the pull
+  request `docs: review marks` into the base branch, or adds a line to the open
+  one. Nothing is committed to the base branch.
+- The page updates in place to "Reviewed by ...". The push to
+  `docs-review/marks` starts the workflow, which rebuilds both sites, so the
+  next load after it finishes (a minute or two) shows the mark. A second tap
+  before then commits nothing.
+- A changed page shows what changed since its review, using the reviewed text
+  from the file's history.
+
+Set `F2W_REVIEW_MOUNT` (`MOUNT` in the workflow) to `/` to run review on a
+hostname of its own, with no reader site.
+
+### Setup
+
+For docs in `acme/handbook` under `docs/`, served at `https://docs.example.com`.
+
+1. **GitHub OAuth app.** In the org: Settings → Developer settings → OAuth
+   Apps → New OAuth App.
+   - Homepage URL: `https://docs.example.com`
+   - Authorization callback URL:
+     `https://docs.example.com/review/auth/callback`
+     (with `MOUNT: /`, `https://<host>/auth/callback`)
+   - Keep the Client ID. Generate a client secret and keep it for step 5.
+2. **Cloudflare API token.** My Profile → API Tokens → Create Token → Create
+   Custom Token.
+   - Permissions: Account · Workers Scripts · Edit. Nothing else.
+   - Account resources: the account that holds the domain.
+   - Also copy the Account ID (Workers & Pages, right-hand column).
+3. **Repo secrets.** In the docs repo: Settings → Secrets and variables →
+   Actions → New repository secret: `CLOUDFLARE_API_TOKEN` and
+   `CLOUDFLARE_ACCOUNT_ID`.
+4. **Workflow.** Copy
+   [`templates/docs-review-site.yml`](templates/docs-review-site.yml) to
+   `.github/workflows/docs-review-site.yml` in the docs repo. Fill in its `env`
+   block (Worker name, client ID, docs folder, org, URL, a pinned
+   folder2website commit) and push. The first run creates the Worker.
+5. **Worker secrets**, once. Cloudflare → Workers & Pages → the Worker →
+   Settings → Variables and Secrets → Add, type Secret. Or from a terminal with
+   the token and account ID in the environment:
+
+   ```sh
+   npx wrangler secret put GITHUB_CLIENT_SECRET --name acme-docs
+   npx wrangler secret put SESSION_SECRET --name acme-docs
+   ```
+
+   `GITHUB_CLIENT_SECRET` is the OAuth app's secret. `SESSION_SECRET` is 32 or
+   more random characters (`openssl rand -hex 32`); it seals the session
+   cookie. Until both are set, `/review/` says review is not set up and the
+   reader site works as usual.
+6. **Domain.** The Worker → Settings → Domains & Routes → Add → Custom
+   domain → `docs.example.com`. Cloudflare makes the DNS record and
+   certificate. Deploys leave it in place, which is why the token needs no
+   zone permissions. The Worker has no `workers.dev` address.
+
+Settings, in the workflow's `env` block (they become the Worker's variables):
+
+| Variable | |
+| --- | --- |
+| `GITHUB_CLIENT_ID` | the OAuth app's client ID |
+| `F2W_REVIEW_REPO` | `owner/name` of the docs repo |
+| `F2W_REVIEW_BASE` | base branch. Default `main` |
+| `F2W_REVIEW_PATH` | folder of the docs in the repo, such as `docs`. Default: the repo root |
+| `F2W_REVIEW_ORG` | optional: only members of this org may review |
+| `F2W_REVIEW_URL` | the address people open, so the sign-in callback matches the OAuth app |
+| `F2W_REVIEW_PRIVATE` | `1` for a private docs repo (see below) |
+
+The app asks for the `public_repo` scope (plus `read:org` when
+`F2W_REVIEW_ORG` is set), because marks are commits and a pull request made as
+the reviewer. That scope cannot reach the reviewer's private repos. For docs in
+a private repo, set `F2W_REVIEW_PRIVATE=1` to ask for the full `repo` scope.
+Sessions last eight hours and hold the token sealed (AES-GCM) in an
+`HttpOnly`, `Secure`, `SameSite=Lax` cookie scoped to `/review`; nothing is
+stored on Cloudflare.
+
+### Local preview
+
+`review-build.ts` builds what the Worker serves; `--review-server` serves it
+with the same handler in Bun, configured by the same variables:
+
+```sh
+bun review-build.ts --reader docs --staff docs --out /tmp/docs-site --worker acme-docs
+GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... SESSION_SECRET=... F2W_REVIEW_REPO=acme/handbook \
+  F2W_REVIEW_PATH=docs folder2website /tmp/docs-site --review-server --port 8080
+```
+
+Or run the real Worker on workerd with
+`npx wrangler dev --local --config /tmp/docs-site.wrangler.json`, with the two
+secrets in a `.dev.vars` file beside it. A separate OAuth app whose callback is
+`http://localhost:8080/review/auth/callback` keeps local sign-ins apart from the
+live one. PlantUML diagrams show their source in the staff view unless the
+build has a renderer (see Rendering).
 
 ## Rendering
 
@@ -157,11 +315,17 @@ bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer Sameer
 ## Navigate & explore
 
 - Breadcrumbs from the link graph, collapsing the middle when deep.
-- Light/dark theme that follows the OS, with an alternate dark logo.
+- Right-side "On this page" navigation on wide screens for pages with two or
+  more H2/H3 headings, with scroll-spy highlighting of the active section. It
+  shows only where wide tables, galleries and diagrams still get their full
+  width beside it (1296px wide, 1568px with the sidebar open); narrower, the
+  inline contents box at the top of the page takes its place.
+- Light/dark theme that follows the OS, with an alternate dark logo
+  (`readme_site.logo_dark`).
 - Site search from a top-right icon, built on
   [MiniSearch](https://github.com/lucaong/minisearch). Results support keyboard
-  navigation and links to matching sections. The output includes the index as
-  `search-index.json`.
+  navigation and links to matching sections. The output includes a pre-built
+  index as `search-index.json` for instant loading.
 - Knowledge graph from a top-right icon, built on
   [d3-force](https://github.com/d3/d3-force). Pages keep one stable layout.
   Selecting a page highlights its links without rearranging the graph. The
@@ -170,7 +334,8 @@ bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer Sameer
 - A grouped "Related pages" list on each page. It can open the graph focused
   on the current page. Use `--hide-related-pages` when the source already has
   its own related-links section.
-- Optional language switcher. See [`docs/manifest.md`](docs/manifest.md).
+- Optional keyboard-accessible language switcher dropdown in the top bar when
+  multiple locales are configured. See [`docs/manifest.md`](docs/manifest.md).
 - Optional giscus comments. See [`docs/manifest.md`](docs/manifest.md).
 
 d3-force and MiniSearch are vendored under `vendor/` (see `vendor/README.md`) and
