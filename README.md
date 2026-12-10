@@ -62,6 +62,9 @@ GITHUB_TOKEN=github_pat_... bunx github:spashii/folder2website#main owner/repo
   `all` marks every page.
 - `--reviewer <name>`: the name stored with a mark. Default: `git config
   user.name`, then `$USER`.
+- `--review-server`: run the logged-in staff review site instead of building.
+  Configured by environment variables. See
+  [Staff review server](#staff-review-server).
 - `--serve`: live preview.
 - `--port <n>`: live preview port. Default: `4321`.
 
@@ -165,6 +168,87 @@ bunx github:spashii/folder2website#main . --review --mark-reviewed access.md
 bunx github:spashii/folder2website#main . --mark-reviewed all --reviewer "Alex Doe"
 bunx github:spashii/folder2website#main . --check --require-review
 ```
+
+## Staff review server
+
+The published site shows readers only the status line (`--review-status`).
+Staff review in a separate, signed-in copy of the `--review` view, where every
+new or changed page has a **Mark reviewed** button under its status line.
+
+```sh
+folder2website /srv/f2w-review --review-server --port 8080
+```
+
+The folder is the server's working copy; it is created if missing. Generator
+options such as `--manifest`, `--entry`, `--lint-config` and the `--hide-*`
+flags pass through to each build.
+
+What happens:
+
+- Every request needs a GitHub sign-in. Only people with write access to the
+  repo (and, when `F2W_REVIEW_ORG` is set, members of that org) get in; anyone
+  else sees a short refusal page. Access is checked again every ten minutes and
+  before each mark.
+- The site shows the docs on the branch `docs-review/marks`, created from the
+  base branch if missing. The base branch is merged into it at most once a
+  minute while people read, and again before each mark, so reviewers read what
+  is on the base branch.
+- Tapping **Mark reviewed** sends the page and the fingerprint of the text the
+  reviewer saw. If the page has changed since, the mark is refused and the
+  reviewer reloads. Otherwise the server writes `reviewed_by` (the reviewer's
+  GitHub display name, or login), `reviewed_at` and `review_hash` into the
+  page's front matter, commits it to `docs-review/marks` with the reviewer's own
+  token, and opens the pull request `docs: review marks` into the base branch
+  (or adds a line to the open one). Nothing is committed to the base branch;
+  marks are published when someone merges that pull request.
+- A changed page shows what changed since its review, using the reviewed text
+  from the file's history.
+- With JavaScript the page updates in place; without it the form posts and the
+  page reloads as reviewed.
+
+Setup:
+
+1. Create a GitHub OAuth app (GitHub → Settings → Developer settings → OAuth
+   Apps, or the org's settings for an org-owned app). Homepage URL: where the
+   server will run, such as `https://docs-review.example.com`. Authorization
+   callback URL: that address plus `/auth/callback`. Generate a client secret.
+2. Set the environment:
+
+   | Variable | |
+   | --- | --- |
+   | `GITHUB_CLIENT_ID` | the OAuth app's client ID |
+   | `GITHUB_CLIENT_SECRET` | its client secret |
+   | `SESSION_SECRET` | 32 or more random characters (`openssl rand -hex 32`); seals the session cookie |
+   | `F2W_REVIEW_REPO` | `owner/name` of the docs repo |
+   | `F2W_REVIEW_BASE` | base branch. Default `main` |
+   | `F2W_REVIEW_PATH` | folder of the docs in the repo, such as `docs`. Default: the repo root |
+   | `F2W_REVIEW_ORG` | optional: only members of this org may review |
+   | `F2W_REVIEW_URL` | the public address, such as `https://docs-review.example.com`. Needed behind an HTTPS proxy, so the sign-in callback and the cross-site check use the address people see. Default: the request's own origin |
+
+3. Serve it over HTTPS. The session cookie is `HttpOnly`, `Secure` and
+   `SameSite=Lax`, so browsers only send it over HTTPS (or to `localhost`).
+
+The app asks for the `repo` scope (plus `read:org` when `F2W_REVIEW_ORG` is
+set), because marks are commits and a pull request made as the reviewer.
+Sessions last eight hours and hold the token sealed in the cookie, never on
+disk; restarting the server keeps people signed in.
+
+### As a container
+
+The repo's `Dockerfile` runs the review server on port 8080 with its working
+copy in `/data`:
+
+```sh
+docker build -t folder2website-review .
+docker run -d --name docs-review -p 8080:8080 \
+  -e GITHUB_CLIENT_ID=... -e GITHUB_CLIENT_SECRET=... -e SESSION_SECRET=... \
+  -e F2W_REVIEW_REPO=acme/handbook -e F2W_REVIEW_PATH=docs \
+  -e F2W_REVIEW_URL=https://docs-review.example.com \
+  -v docs-review:/data folder2website-review
+```
+
+Put it behind the HTTPS proxy you already run. PlantUML diagrams show their
+source in the staff view unless you add a renderer (see Rendering).
 
 ## Rendering
 
