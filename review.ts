@@ -6,15 +6,13 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseFrontMatter, stripFrontMatter } from "./frontmatter.ts";
+import { type Change, type ReviewState, type Word, formatReviewDate, normalize, reviewNote } from "./review-core.ts";
+export { formatReviewDate, reviewNote, type Change, type ReviewState, type Word };
 
 export const REVIEW_FILE = "reviewed.json";
 export type ReviewEntry = { hash: string; at: string; by: string; text: string };
-export type Change = { op: "-" | "+" | "~"; text: string; words?: Word[] };
-export type ReviewState = { state: "reviewed" | "changed" | "new"; at?: string; by?: string; generatedBy?: string; changes?: Change[] };
 export type Store = { version: 1; pages: Record<string, ReviewEntry> };
 
-// Trailing spaces, line endings and runs of blank lines are not edits a reviewer needs to see.
-const normalize = (s: string) => s.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
 export const fingerprint = (s: string) => "sha256:" + createHash("sha256").update(normalize(stripFrontMatter(s))).digest("hex");
 
 export async function loadReviews(root: string): Promise<Store | null> {
@@ -40,7 +38,6 @@ export function mark(store: Store, rel: string, raw: string, by: string, at = ne
 
 // Line-level difference, and inside a line that was edited rather than replaced, word-level:
 // a reviewer should see the one sentence an agent added, not a whole table struck out.
-export type Word = { op: "=" | "-" | "+"; text: string };
 function lcsOps<T>(a: T[], b: T[]) {
   const n = a.length, m = b.length;
   const lcs = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
@@ -114,28 +111,3 @@ export function reviewState(store: Store | null, rel: string, raw: string): Revi
 }
 
 export const needsReview = (r?: ReviewState) => !!r && r.state !== "reviewed";
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-export function formatReviewDate(date?: string): string {
-  if (!date) return "";
-  const m = date.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (m) {
-    const month = Number(m[2]), day = Number(m[3]);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) return `${day} ${MONTHS[month - 1]} ${m[1]}`;
-  }
-  const d = new Date(date);
-  if (Number.isNaN(d.getTime())) return date.trim();
-  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
-}
-
-// Quiet status line shown under the page title, in the markdown twin, and in llms.txt.
-// generated_by is kept in the front matter as a record; readers only learn that the page was
-// generated, so the line reads the same whatever tool or person produced it.
-export function reviewNote(r: ReviewState) {
-  const prefix = r.generatedBy ? "Automatically generated · " : "";
-  if (r.state === "new") return r.generatedBy ? `${prefix}Not reviewed by a human yet` : "Not reviewed yet";
-  const by = r.by || "a person";
-  const date = formatReviewDate(r.at);
-  if (r.state === "changed") return `${prefix}Changed since ${by}'s review${date ? ` on ${date}` : ""}`;
-  return `${prefix}Reviewed by ${by}${date ? ` on ${date}` : ""}`;
-}
