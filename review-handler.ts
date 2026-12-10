@@ -3,12 +3,12 @@
 // Response, crypto.subtle), no filesystem, so the same code runs in either place.
 //
 // The reader site and the staff site are built ahead of time (review-build.ts) and served from
-// env.ASSETS: the reader at /, open to anyone, the staff copy under the mount (/review by
-// default) behind GitHub sign-in. A person with write access to the docs repo taps Mark reviewed;
+// env.ASSETS: the reader at /, open to anyone, the staff copy under the mount (/_review by
+// default, review.mount in manifest.json) behind GitHub sign-in. A person with write access to the docs repo taps Mark reviewed;
 // the mark is a commit on docs-review/marks made with their own token, gathered in one pull
 // request into the base branch, and the next build shows it.
 import { parseFrontMatter, updateFrontMatter } from "./frontmatter.ts";
-import { fingerprintAsync, reviewNote } from "./review-core.ts";
+import { DEFAULT_MOUNT, fingerprintAsync, normalizeMount, reviewNote, reviewStrings } from "./review-core.ts";
 
 export const REVIEW_BRANCH = "docs-review/marks";
 export const PR_TITLE = "docs: review marks";
@@ -54,12 +54,10 @@ export type ReviewConfig = {
   secureCookies: boolean;
 };
 
-// Where the staff site lives. "/review" by default; "/" puts review on a hostname of its own,
-// with no reader site beside it.
-export const mountOf = (env: Pick<ReviewEnv, "F2W_REVIEW_MOUNT">) => {
-  const m = (env.F2W_REVIEW_MOUNT ?? "/review").trim().replace(/\/+$/, "");
-  return m && !m.startsWith("/") ? "/" + m : m;
-};
+// Where the staff site lives: F2W_REVIEW_MOUNT, which review-build.ts writes from the manifest's
+// review.mount ("/_review" by default). "/" puts review on a hostname of its own, with no reader
+// site beside it.
+export const mountOf = (env: Pick<ReviewEnv, "F2W_REVIEW_MOUNT">) => normalizeMount(env.F2W_REVIEW_MOUNT ?? DEFAULT_MOUNT);
 
 export function configFromEnv(env: Omit<ReviewEnv, "ASSETS">): ReviewConfig {
   const missing = (["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "SESSION_SECRET", "F2W_REVIEW_REPO"] as const).filter((k) => !env[k]);
@@ -353,6 +351,13 @@ async function staff(req: Request, url: URL, cfg: ReviewConfig, env: ReviewEnv, 
     const file = String(form.file || "");
     if (!file.endsWith(".md") || file.startsWith("/") || file.includes("\\") || file.split("/").some((p) => p === "" || p === "." || p === "..")) return answer(400, "That is not a page of these docs.", back);
     if (!/^sha256:[0-9a-f]{64}$/.test(String(form.hash || ""))) return answer(400, "The page fingerprint is missing. Reload the page and try again.", back);
+    // A translation names its source page, which must be the same path without the language.
+    const source = form.source ? String(form.source) : "";
+    const lang = String(form.lang || "");
+    if (source) {
+      if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(lang) || source.toLowerCase().replace(/\.md$/, `.${lang.toLowerCase()}.md`) !== file.toLowerCase() || source === file) return answer(400, "That is not a translation of a page of these docs.", back);
+      if (!/^sha256:[0-9a-f]{64}$/.test(String(form.source_hash || ""))) return answer(400, "The source page fingerprint is missing. Reload the page and try again.", back);
+    }
 
     const why = await authorize(s.t, s.l);
     if (why) return answer(403, `@${s.l} can no longer review: ${why}.`, back);
@@ -370,13 +375,22 @@ async function staff(req: Request, url: URL, cfg: ReviewConfig, env: ReviewEnv, 
       const raw = dec.decode(b64ToBytes(cur.data.content));
       const fm = parseFrontMatter(raw).data;
       if ((await fingerprintAsync(raw)) !== form.hash) throw new GitHubError(409, "This page changed since you opened it. Reload it to review the new version.");
+      // The reviewer compared the translation with the source page as built; if that page moved on
+      // since, they have not seen what it says now.
+      if (source) {
+        const src = await gh(s.t, "GET", `/repos/${cfg.repo}/contents/${encPath(prefix + source)}?ref=${encodeURIComponent(REVIEW_BRANCH)}`);
+        if (src.status === 404) throw new GitHubError(400, "The page this translates is gone, so the translation cannot be marked against it.");
+        if (src.status !== 200 || typeof src.data?.content !== "string") throw new GitHubError(src.status, `could not read ${prefix + source}`);
+        if ((await fingerprintAsync(dec.decode(b64ToBytes(src.data.content)))) !== form.source_hash) throw new GitHubError(409, "The page this translates changed since you opened it. Reload to see what changed, then review again.");
+      }
       const today = new Date().toISOString().slice(0, 10);
-      const note = (by: string, at: string) => reviewNote({ state: "reviewed", by, at, ...(fm.generated_by ? { generatedBy: fm.generated_by } : {}) });
-      if (fm.review_hash === form.hash) {
+      // Built-in strings for the page's language; a manifest's own i18n.strings show after the next build.
+      const note = (by: string, at: string) => reviewNote({ state: "reviewed", by, at, ...(fm.generated_by ? { generatedBy: fm.generated_by } : {}) }, reviewStrings(lang || "en"));
+      if (fm.review_hash === form.hash && (!source || fm.source_hash === form.source_hash)) {
         // Marked already (a second tap before the site rebuilt): nothing new to commit.
         status = note(fm.reviewed_by || s.n, fm.reviewed_at || today);
       } else {
-        const updated = updateFrontMatter(raw, { reviewed_by: s.n, reviewed_at: today, review_hash: form.hash });
+        const updated = updateFrontMatter(raw, { reviewed_by: s.n, reviewed_at: today, review_hash: form.hash, ...(source ? { source_hash: form.source_hash } : {}) });
         const put = await gh(s.t, "PUT", `/repos/${cfg.repo}/contents/${encPath(repoPath)}`, {
           message: `docs(review): mark ${file} reviewed`,
           content: bytesToB64(enc.encode(updated)),
@@ -399,10 +413,15 @@ async function staff(req: Request, url: URL, cfg: ReviewConfig, env: ReviewEnv, 
 
   // --- serving the staff copy from the prebuilt assets
   function staffHtml(html: string, s: Session, pagePath: string) {
-    const form = (file: string, hash: string) => `<form class="review-mark" method="post" action="${M}/__review/mark">
-<input type="hidden" name="csrf" value="${escHtml(s.c)}"><input type="hidden" name="file" value="${escHtml(file)}"><input type="hidden" name="hash" value="${escHtml(hash)}"><input type="hidden" name="back" value="${escHtml(pagePath)}">
+    const hidden = (n: string, v: string) => `<input type="hidden" name="${n}" value="${escHtml(v)}">`;
+    const form = (file: string, hash: string, extra: Record<string, string>) => `<form class="review-mark" method="post" action="${M}/__review/mark">
+${hidden("csrf", s.c)}${hidden("file", file)}${hidden("hash", hash)}${Object.entries(extra).map(([k, v]) => hidden(k, v)).join("")}${hidden("back", pagePath)}
 <button type="submit">Mark reviewed</button><span class="rm-msg" role="status"></span></form>`;
-    let out = html.replace(/<!--f2w:mark file="([^"]*)" hash="(sha256:[0-9a-f]{64})"-->/g, (_, f, h) => form(decodeURIComponent(f), h));
+    let out = html.replace(/<!--f2w:mark file="([^"]*)" hash="(sha256:[0-9a-f]{64})"((?: (?:lang|source|source_hash)="[^"]*")*)-->/g, (_, f, h, rest) => {
+      const extra: Record<string, string> = {};
+      for (const m of String(rest).matchAll(/ (lang|source|source_hash)="([^"]*)"/g)) extra[m[1]] = decodeURIComponent(m[2]);
+      return form(decodeURIComponent(f), h, extra);
+    });
     out = out.replace("</head>", MARK_CSS + "</head>");
     out = out.replace(/(<footer class="meta">)/, `$1<div class="meta-line">Staff review · signed in as ${escHtml(s.n)} · <a href="${M}/auth/logout">Sign out</a></div>`);
     return out.replace("</body>", MARK_JS + "</body>");

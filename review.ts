@@ -6,12 +6,14 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseFrontMatter, stripFrontMatter } from "./frontmatter.ts";
-import { type Change, type ReviewState, type Word, formatReviewDate, normalize, reviewNote } from "./review-core.ts";
-export { formatReviewDate, reviewNote, type Change, type ReviewState, type Word };
+import { type Change, type ReviewState, type SourceState, type Word, formatReviewDate, needsReview, normalize, reviewNote } from "./review-core.ts";
+export { formatReviewDate, needsReview, reviewNote, type Change, type ReviewState, type SourceState, type Word };
 
 export const REVIEW_FILE = "reviewed.json";
 export type ReviewEntry = { hash: string; at: string; by: string; text: string };
-export type Store = { version: 1; pages: Record<string, ReviewEntry> };
+// sources: the text of each source page as a translation was made from it, by fingerprint, so an
+// out-of-date translation can show what changed in the original since.
+export type Store = { version: 1; pages: Record<string, ReviewEntry>; sources?: Record<string, string> };
 
 export const fingerprint = (s: string) => "sha256:" + createHash("sha256").update(normalize(stripFrontMatter(s))).digest("hex");
 
@@ -20,20 +22,28 @@ export async function loadReviews(root: string): Promise<Store | null> {
   if (!existsSync(p)) return null;
   try {
     const data = JSON.parse(await Bun.file(p).text());
-    return { version: 1, pages: data && typeof data.pages === "object" ? data.pages : {} };
+    return { version: 1, pages: data && typeof data.pages === "object" ? data.pages : {}, ...(data && typeof data.sources === "object" ? { sources: data.sources } : {}) };
   } catch (e) {
     throw new Error(`${REVIEW_FILE} is not valid JSON: ${e.message}`);
   }
 }
 
 export async function saveReviews(root: string, store: Store) {
-  const pages = Object.fromEntries(Object.entries(store.pages).sort(([a], [b]) => a.localeCompare(b)));
-  await Bun.write(join(root, REVIEW_FILE), JSON.stringify({ version: 1, pages }, null, 2) + "\n");
+  const sorted = (o: Record<string, any>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
+  const sources = store.sources && Object.keys(store.sources).length ? { sources: sorted(store.sources) } : {};
+  await Bun.write(join(root, REVIEW_FILE), JSON.stringify({ version: 1, pages: sorted(store.pages), ...sources }, null, 2) + "\n");
 }
 
 export function mark(store: Store, rel: string, raw: string, by: string, at = new Date().toISOString()) {
   const body = stripFrontMatter(raw);
   store.pages[rel] = { hash: fingerprint(body), at, by, text: normalize(body) };
+}
+
+// Keep the source page's text under its fingerprint, for the "what changed since" of a translation.
+export function rememberSource(store: Store, raw: string) {
+  const hash = fingerprint(raw);
+  (store.sources ??= {})[hash] = normalize(stripFrontMatter(raw));
+  return hash;
 }
 
 // Line-level difference, and inside a line that was edited rather than replaced, word-level:
@@ -110,4 +120,12 @@ export function reviewState(store: Store | null, rel: string, raw: string): Revi
   return { state: "changed", at: e.at, by: e.by, changes: e.text ? lineDiff(e.text, currentNorm) : undefined, ...(generatedBy ? { generatedBy } : {}) };
 }
 
-export const needsReview = (r?: ReviewState) => !!r && r.state !== "reviewed";
+// Where a translation stands against its source page. Without a source_hash nobody recorded what
+// it was made from, so it cannot be called out of date.
+export function translationState(store: Store | null, twinRaw: string, sourceRel: string, sourceRaw: string): SourceState | undefined {
+  const recorded = parseFrontMatter(twinRaw).data.source_hash;
+  if (!recorded) return undefined;
+  if (recorded === fingerprint(sourceRaw)) return { rel: sourceRel, stale: false };
+  const then = store?.sources?.[recorded];
+  return { rel: sourceRel, stale: true, changes: then != null ? lineDiff(then, normalize(stripFrontMatter(sourceRaw))) : undefined };
+}

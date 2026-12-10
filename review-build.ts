@@ -3,8 +3,10 @@
 //   <out>/          the reader site (--review-status): the quiet status line, open to anyone
 //   <out><mount>/   the staff site (--review) with a Mark reviewed hook on each new or changed page
 //
-//   bun review-build.ts --reader <docs-dir> --staff <docs-dir> --out <dir> [--mount /review]
+//   bun review-build.ts --reader <docs-dir> --staff <docs-dir> --out <dir> [--mount /_review]
 //                       [--worker <name>] [-- generator options]
+//
+// The mount is review.mount in the docs' manifest.json ("/_review" when unset); --mount overrides.
 //
 // With --worker it also writes <out>.wrangler.json, the Worker's config: settings come from the
 // F2W_* and GITHUB_CLIENT_ID environment variables; the two secrets are set once with
@@ -12,10 +14,19 @@
 //
 // The staff folder should be docs-review/marks with the base branch merged in, which is what the
 // mark endpoint checks a page against. Generator options after "--" go to both builds.
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { parseFrontMatter } from "./frontmatter.ts";
+import { parseFrontMatter, stripFrontMatter } from "./frontmatter.ts";
 import { REVIEW_FILE, fingerprint, loadReviews, mark } from "./review.ts";
+import { DEFAULT_MOUNT, manifestMount, normalize, normalizeMount } from "./review-core.ts";
+
+// review.mount from the manifest the generator will read: --manifest among the generator
+// options, else manifest.json in the docs folder.
+export function mountFromManifest(dir: string, args: string[] = []) {
+  const i = args.indexOf("--manifest");
+  const p = i >= 0 && args[i + 1] ? resolve(dir, args[i + 1]) : join(dir, "manifest.json");
+  try { return manifestMount(JSON.parse(readFileSync(p, "utf8"))); } catch { return normalizeMount(DEFAULT_MOUNT); }
+}
 
 // Every version a file has had, newest first, as raw text.
 export type History = (rel: string) => Iterable<string> | AsyncIterable<string>;
@@ -28,9 +39,20 @@ export async function addReviewedSnapshots(dir: string, history: History, { maxL
   const before = existsSync(storePath) ? await Bun.file(storePath).text() : null;
   const store = (await loadReviews(dir).catch(() => null)) ?? { version: 1 as const, pages: {} };
   let added = 0, lookups = 0;
-  for (const rel of markdownFiles(dir)) {
+  const files = markdownFiles(dir), have = new Set(files);
+  for (const rel of files) {
     const raw = await Bun.file(join(dir, rel)).text();
     const fm = parseFrontMatter(raw).data;
+    // A translation whose source page changed: find the source as it was when translated, for
+    // "what changed in the source since". The source is the same path without the language part.
+    const source = fm.source_hash && rel.replace(/\.[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*\.md$/, ".md");
+    if (source && source !== rel && have.has(source) && !store.sources?.[fm.source_hash] && lookups < maxLookups
+      && fm.source_hash !== fingerprint(await Bun.file(join(dir, source)).text())) {
+      lookups++;
+      for await (const old of history(source)) {
+        if (fingerprint(old) === fm.source_hash) { (store.sources ??= {})[fm.source_hash] = normalize(stripFrontMatter(old)); added++; break; }
+      }
+    }
     if (!fm.review_hash || fm.review_hash === fingerprint(raw) || store.pages[rel]?.text) continue;
     if (lookups++ >= maxLookups) break;
     for await (const old of history(rel)) {
@@ -77,9 +99,9 @@ async function run(args: string[], env: Record<string, string | undefined>, quie
 }
 
 export async function buildReviewSites(opts: { reader?: string; staff: string; out: string; mount?: string; args?: string[]; history?: History; quiet?: boolean }) {
-  const mount = (opts.mount ?? "/review").replace(/\/+$/, "");
-  const out = resolve(opts.out);
   const args = opts.args ?? [];
+  const mount = opts.mount != null ? normalizeMount(opts.mount) : mountFromManifest(resolve(opts.staff), args);
+  const out = resolve(opts.out);
   rmSync(out, { recursive: true, force: true });
   if (mount && opts.reader) await run([resolve(opts.reader), "--review-status", ...args, "--out", out], process.env, !!opts.quiet);
   const staff = resolve(opts.staff);
@@ -90,12 +112,12 @@ export async function buildReviewSites(opts: { reader?: string; staff: string; o
     for (const k of ["GITHUB_CLIENT_SECRET", "SESSION_SECRET", "GITHUB_TOKEN", "CLOUDFLARE_API_TOKEN"]) delete env[k];
     await run([staff, "--review", "--hide-commit-info", ...args, "--out", join(out, mount)], env, !!opts.quiet);
   } finally { await restore(); }
-  return { out, staffOut: join(out, mount) };
+  return { out, staffOut: join(out, mount), mount };
 }
 
 // Non-secret settings the Worker reads; GITHUB_CLIENT_SECRET and SESSION_SECRET are Worker secrets.
 const WORKER_VARS = ["GITHUB_CLIENT_ID", "F2W_REVIEW_REPO", "F2W_REVIEW_BASE", "F2W_REVIEW_PATH", "F2W_REVIEW_ORG", "F2W_REVIEW_PRIVATE", "F2W_REVIEW_URL", "F2W_GITHUB_API", "F2W_GITHUB_WEB", "F2W_INSECURE_COOKIES"];
-export function wranglerConfig({ name, assets, mount = "/review", env = process.env }: { name: string; assets: string; mount?: string; env?: Record<string, string | undefined> }) {
+export function wranglerConfig({ name, assets, mount = DEFAULT_MOUNT, env = process.env }: { name: string; assets: string; mount?: string; env?: Record<string, string | undefined> }) {
   const vars: Record<string, string> = { F2W_REVIEW_MOUNT: mount || "/" };
   for (const k of WORKER_VARS) if (env[k]) vars[k] = env[k]!;
   return {
@@ -121,7 +143,7 @@ if (import.meta.main) {
   const flag = (f: string) => { const i = own.indexOf(f); return i >= 0 ? own[i + 1] : undefined; };
   const staff = flag("--staff"), out = flag("--out");
   if (!staff || !out) {
-    console.error("usage: bun review-build.ts --reader <docs-dir> --staff <docs-dir> --out <dir> [--mount /review] [--worker <name>] [-- generator options]");
+    console.error("usage: bun review-build.ts --reader <docs-dir> --staff <docs-dir> --out <dir> [--mount /_review] [--worker <name>] [-- generator options]");
     process.exit(1);
   }
   try {
@@ -130,7 +152,7 @@ if (import.meta.main) {
     const name = flag("--worker");
     if (name) {
       const cfgPath = r.out + ".wrangler.json";
-      await Bun.write(cfgPath, JSON.stringify(wranglerConfig({ name, assets: r.out, mount: flag("--mount") }), null, 2) + "\n");
+      await Bun.write(cfgPath, JSON.stringify(wranglerConfig({ name, assets: r.out, mount: r.mount }), null, 2) + "\n");
       console.log(`worker config: ${relative(process.cwd(), cfgPath)}`);
     }
   } catch (e: any) { console.error(e.message); process.exit(1); }

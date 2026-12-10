@@ -7,7 +7,7 @@
 //                                 [--base-url https://...] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>]
 //                                 [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages]
 //                                 [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>]
-//                                 [--port 4321] [--serve]
+//                                 [--mark-translated <f.md|all> ...] [--port 4321] [--serve]
 //   folder2website <built-dir> --review-server [--port 4321]  (local preview of serverless staff review; see README)
 //
 // ponytail: a small script, not a framework. Want search/sidebar/versioning?
@@ -24,20 +24,22 @@ import { dirname, join, resolve, relative, posix, extname } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { makeOgPng } from "./og.ts";
-import { checkLinks, checkReviews, createDiagnostics, formatJson, formatPretty, lintMarkdown, locate, markdownFiles, summarize, unlinkedFiles } from "./check.ts";
+import { checkLinks, checkReservedPath, checkReviews, createDiagnostics, formatJson, formatPretty, lintMarkdown, locate, markdownFiles, summarize, unlinkedFiles } from "./check.ts";
 import { hasReviewFrontMatter, parseFrontMatter, updateFrontMatter } from "./frontmatter.ts";
 import { loadLintRules, resolveLintConfigPath, runLintRules } from "./lint.ts";
-import { REVIEW_FILE, fingerprint, formatReviewDate, loadReviews, mark, needsReview, reviewNote, reviewState, saveReviews } from "./review.ts";
-import { emitRedirects, resolveRedirects } from "./redirects.ts";
+import { REVIEW_FILE, fingerprint, formatReviewDate, loadReviews, mark, needsReview, rememberSource, reviewNote, reviewState, saveReviews, translationState } from "./review.ts";
+import { languageName, manifestMount, reviewStrings } from "./review-core.ts";
+import { checkSwitcher, checkTranslations, twinPath } from "./i18n.ts";
+import { emitRedirects, normalizeSource, normalizeTarget, readRedirectMap, resolveRedirects } from "./redirects.ts";
 
 const argv = process.argv.slice(2);
-const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve] [--review-server]";
+const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--mark-translated <f.md|all> ...] [--port <n>] [--serve] [--review-server]";
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(usage);
   process.exit(0);
 }
 const flag = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
-const flags = new Set(["--out", "--token", "--entry", "--base-url", "--manifest", "--lint-config", "--clone-dir", "--port", "--mark-reviewed", "--reviewer"]);
+const flags = new Set(["--out", "--token", "--entry", "--base-url", "--manifest", "--lint-config", "--clone-dir", "--port", "--mark-reviewed", "--reviewer", "--mark-translated"]);
 const target = argv.filter((a, i) => !a.startsWith("-") && !flags.has(argv[i - 1]))[0];
 if (!target) {
   console.error(usage);
@@ -64,6 +66,9 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const seeds = argv.reduce((a, x, i) => (x === "--entry" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
 const lintConfigPaths = argv.reduce((a, x, i) => (x === "--lint-config" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
 const toMark = argv.reduce((a, x, i) => (x === "--mark-reviewed" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
+// --mark-translated records which version of the source page a translation was made from, so the
+// translation reads "out of date" once that page changes.
+const toTranslate = argv.reduce((a, x, i) => (x === "--mark-translated" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
 // --review is the staff view: dots, the awaiting list and what changed. --review-status is the
 // reader view: only the quiet status line, so a fresh site where every page is unreviewed does
 // not read as one long to-do list.
@@ -585,37 +590,67 @@ const mermaidScript = (prefix) => `
 
 // Review markers: a quiet status line under the title of each page (with what changed since the
 // last review for edited pages); on the home page, the list of every page awaiting review.
-function reviewBadge(r) {
-  if (!r) return "";
-  const line = esc(reviewNote(r));
-  if (r.state === "reviewed") return `<p class="review-badge review-ok">${line}</p>`;
-  if (r.state === "new") return `<p class="review-badge"><span class="review-dot"></span>${line}</p>`;
+function changesHtml(all, summary) {
+  if (!all?.length) return "";
   const word = (w) => w.op === "+" ? `<ins>${esc(w.text)}</ins>` : w.op === "-" ? `<del>${esc(w.text)}</del>` : esc(w.text);
   const row = (c) => c.op === "~"
     ? `<div class="rd-mod"><span class="sr-only">Edited: </span>${c.words.map(word).join("")}</div>`
     : `<div class="${c.op === "+" ? "rd-add" : "rd-del"}"><span class="sr-only">${c.op === "+" ? "Added: " : "Removed: "}</span>${esc(c.text)}</div>`;
-  const all = r.changes || [], shown = all.slice(0, 40);
+  const shown = all.slice(0, 40);
   const changes = shown.map(row).join("") + (all.length > shown.length ? `<p class="rd-more">and ${all.length - shown.length} more changed lines</p>` : "");
-  const diff = changes ? `<details class="review-diff"><summary>What changed since then</summary>${changes}</details>` : "";
+  return `<details class="review-diff"><summary>${esc(summary)}</summary>${changes}</details>`;
+}
+// S: the status line strings in the page's language; sourceName: the source language, for staff.
+function reviewBadge(r, S, sourceName = "original") {
+  if (!r) return "";
+  const line = esc(reviewNote(r, S));
+  if (!needsReview(r)) return `<p class="review-badge review-ok">${line}</p>`;
+  if (r.state === "new" && !r.source?.stale) return `<p class="review-badge"><span class="review-dot"></span>${line}</p>`;
+  const diff = (r.state === "changed" ? changesHtml(r.changes, "What changed since then") : "")
+    + (r.source?.stale ? changesHtml(r.source.changes, `What changed in the ${sourceName} page since`) : "");
   return `<div class="review-badge"><p><span class="review-dot"></span>${line}</p>${diff}</div>`;
 }
-function statusLine(r) {
-  return r ? `<p class="review-badge review-status">${esc(reviewNote(r))}</p>` : "";
+function statusLine(r, S) {
+  return r ? `<p class="review-badge review-status">${esc(reviewNote(r, S))}</p>` : "";
 }
 // The staff home page opens with progress, then what changed since its review (that needs a second look),
 // then the pages never reviewed, folded away while there are many of them: when everything is new,
 // labelling each page "new" says nothing.
-function reviewQueue(pages) {
-  const changed = pages.filter((p) => p.review?.state === "changed");
-  const fresh = pages.filter((p) => p.review?.state === "new");
-  if (!changed.length && !fresh.length) return `<p class="review-queue review-clear">Every page is reviewed.</p>`;
-  const done = pages.length - changed.length - fresh.length;
-  const li = (p) => `<li><a href="${esc(p.outRel)}">${esc(p.title)}</a></li>`;
-  const changedHtml = changed.length ? `<p class="rq-sub">Changed since review (${changed.length})</p><ul>${changed.map(li).join("")}</ul>` : "";
+function reviewQueue(pages, sourceName = "original", prefix = "") {
+  const stale = pages.filter((p) => p.review?.source?.stale);
+  const changed = pages.filter((p) => p.review?.state === "changed" && !p.review?.source?.stale);
+  const fresh = pages.filter((p) => p.review?.state === "new" && !p.review?.source?.stale);
+  if (!stale.length && !changed.length && !fresh.length) return `<p class="review-queue review-clear">Every page is reviewed.</p>`;
+  const done = pages.length - stale.length - changed.length - fresh.length;
+  const li = (p) => `<li><a href="${esc(prefix + p.outRel)}">${esc(p.title)}</a></li>`;
+  const changedHtml = outOfDateHtml(stale, sourceName, prefix) + (changed.length ? `<p class="rq-sub">Changed since review (${changed.length})</p><ul>${changed.map(li).join("")}</ul>` : "");
   const freshHtml = fresh.length ? `<details class="rq-fresh"${fresh.length <= 10 ? " open" : ""}><summary>Not reviewed yet (${fresh.length})</summary><ul>${fresh.map(li).join("")}</ul></details>` : "";
   return `<section class="review-queue" aria-label="Review progress"><p class="rq-title">Reviewed ${done} of ${pages.length} pages</p>`
     + `<div class="rq-bar" role="progressbar" aria-label="Pages reviewed" aria-valuemin="0" aria-valuemax="${pages.length}" aria-valuenow="${done}"><span style="width:${Math.round((done / pages.length) * 100)}%"></span></div>`
     + `${changedHtml}${freshHtml}</section>`;
+}
+// Translations whose source page moved on, each with what changed in the source since.
+function outOfDateHtml(stale, sourceName, prefix = "") {
+  if (!stale.length) return "";
+  const li = (p) => `<li><a href="${esc(prefix + p.outRel)}">${esc(p.title)}</a>${changesHtml(p.review.source.changes, `What changed in the ${sourceName} page since`)}</li>`;
+  return `<p class="rq-sub">Out of date: the ${esc(sourceName)} page changed (${stale.length})</p><ul>${stale.map(li).join("")}</ul>`;
+}
+// The staff home's translation progress: one line per language, then that language's out-of-date list.
+function translationProgress(pages, { defaultLocale, altLocales, labels }) {
+  const sourceName = languageName(defaultLocale, labels[defaultLocale]);
+  const sources = pages.filter((p) => p.locale === defaultLocale);
+  const blocks = altLocales.map((code) => {
+    const twins = pages.filter((p) => p.locale === code);
+    const missing = sources.filter((p) => !pages.some((t) => t.locale === code && t.baseRel === p.baseRel)).length;
+    if (!twins.length && !missing) return "";
+    const stale = twins.filter((p) => p.review?.source?.stale);
+    const done = twins.filter((p) => p.review && !needsReview(p.review)).length;
+    const name = languageName(code, labels[code]);
+    const line = `${name}: ${done} of ${twins.length} reviewed${stale.length ? `, ${stale.length} out of date` : ""}${missing ? ` · ${missing} page${missing === 1 ? "" : "s"} not translated` : ""}`;
+    const bar = twins.length ? `<div class="rq-bar" role="progressbar" aria-label="${esc(name)} pages reviewed" aria-valuemin="0" aria-valuemax="${twins.length}" aria-valuenow="${done}"><span style="width:${Math.round((done / twins.length) * 100)}%"></span></div>` : "";
+    return `<p class="rq-title">${esc(line)}</p>${bar}${outOfDateHtml(stale, sourceName)}`;
+  }).join("");
+  return blocks ? `<section class="review-queue review-translations" aria-label="Translation review">${blocks}</section>` : "";
 }
 const afterTitle = (body, html) => body.includes("</h1>") ? body.replace("</h1>", `</h1>\n${html}`) : html + body;
 const afterTagline = (body, html) => { const m = body.match(/<p class="tagline">[\s\S]*?<\/p>/); return m ? body.replace(m[0], m[0] + "\n" + html) : afterTitle(body, html); };
@@ -1425,11 +1460,14 @@ async function build(root, { serve = false } = {}) {
   const localeList = (Array.isArray(i18n.locales) && i18n.locales.length)
     ? i18n.locales
     : [{ code: defaultLocale, label: "English" }];
-  const altLocales = localeList.map((l) => l.code).filter((c) => c !== defaultLocale);
+  const altLocales = localeList.map((l) => l?.code).filter((c) => c && c !== defaultLocale);
   const altRe = altLocales.length
     ? new RegExp(`\\.(${altLocales.map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\.md$`, "i")
     : null;
-  const localeByLower = new Map(localeList.map((l) => [l.code.toLowerCase(), l.code]));
+  const localeByLower = new Map(localeList.filter((l) => l?.code).map((l) => [l.code.toLowerCase(), l.code]));
+  const stringsFor = (code) => reviewStrings(code, i18n.strings, defaultLocale);
+  const localeLabels = Object.fromEntries(localeList.filter((l) => l?.code).map((l) => [l.code, l.label]));
+  const sourceName = languageName(defaultLocale, localeLabels[defaultLocale]);
   const localeInfo = (mdRel) => {
     if (altRe) { const m = mdRel.match(altRe); if (m) return { locale: localeByLower.get(m[1].toLowerCase()) || m[1], baseRel: mdRel.replace(altRe, ".md") }; }
     return { locale: defaultLocale, baseRel: mdRel };
@@ -1470,7 +1508,8 @@ async function build(root, { serve = false } = {}) {
   if (!pages.length) throw new Error("no pages - is there a README.md?");
 
   const allMd = markdownFiles(root, outDir);
-  checkLinks(pages, (rel) => existsSync(join(root, rel)), allMd, diag.report);
+  const isTwin = (rel) => localeInfo(rel).locale !== defaultLocale;
+  checkLinks(pages, (rel) => existsSync(join(root, rel)), allMd, diag.report, isTwin);
   unlinkedFiles(allMd, seen, (rel) => !!altRe && altRe.test(rel), diag.report);
   const lintRules = await loadLintRules(manifest, lintConfigPaths, root, diag.report);
   runLintRules(pages, lintRules, diag.report);
@@ -1482,26 +1521,49 @@ async function build(root, { serve = false } = {}) {
   const hasReviewFile = existsSync(join(root, REVIEW_FILE));
   const trackReviews = reviewFlag || statusFlag || requireReview || hasReviewMeta || hasReviewFile;
   let reviews = trackReviews || toMark.length ? (await loadReviews(root)) ?? { version: 1, pages: {} } : null;
-  if (toMark.length && checkOnly) console.warn(`  --mark-reviewed ignored: --check never writes`);
-  else if (toMark.length) {
-    const by = flag("--reviewer") || (await gitOut(["-C", root, "config", "user.name"])) || process.env.USER || "unknown";
+  const byRel = new Map(pages.map((p) => [p.mdRel, p]));
+  // A translation's source page, when it is part of the site.
+  const sourceOf = (p) => isTwin(p.mdRel) ? byRel.get(localeInfo(p.mdRel).baseRel) : undefined;
+  const writeFm = async (p, updates) => {
+    const updatedRaw = updateFrontMatter(p.raw, updates);
+    await write(join(root, p.mdRel), updatedRaw);
+    p.raw = updatedRaw;
+    p.fm = parseFrontMatter(updatedRaw).data;
+  };
+  if ((toMark.length || toTranslate.length) && checkOnly) console.warn(`  --mark-reviewed and --mark-translated ignored: --check never writes`);
+  else if (toMark.length || toTranslate.length) {
+    reviews ??= { version: 1, pages: {} };
+    const by = toMark.length ? flag("--reviewer") || (await gitOut(["-C", root, "config", "user.name"])) || process.env.USER || "unknown" : "";
     const today = new Date().toISOString().slice(0, 10);
-    const byRel = new Map(pages.map((p) => [p.mdRel, p]));
+    // Translations made from the source page as it is now. A source page named here stands for its
+    // translations.
+    for (const want of toTranslate) {
+      const named = byRel.get(posix.normalize(want));
+      const picked = want === "all" ? pages.filter((p) => sourceOf(p))
+        : named && !isTwin(named.mdRel) ? pages.filter((p) => sourceOf(p) === named)
+        : [named].filter((p) => p && sourceOf(p));
+      if (!picked.length) console.warn(`  --mark-translated: ${want} is not a translation of a page of the site`);
+      for (const p of picked) await writeFm(p, { source_hash: rememberSource(reviews, sourceOf(p).raw) });
+    }
     for (const want of toMark) {
       const picked = want === "all" ? pages : [byRel.get(posix.normalize(want))].filter(Boolean);
       if (!picked.length) console.warn(`  --mark-reviewed: ${want} is not a page of the site`);
       for (const p of picked) {
-        const updatedRaw = updateFrontMatter(p.raw, { reviewed_by: by, reviewed_at: today, review_hash: fingerprint(p.src) });
-        await write(join(root, p.mdRel), updatedRaw);
-        p.raw = updatedRaw;
-        p.fm = parseFrontMatter(updatedRaw).data;
-        mark(reviews, p.mdRel, updatedRaw, by, today);
+        // Reviewing a translation vouches for it against the source page as it is now.
+        const src = sourceOf(p);
+        await writeFm(p, { reviewed_by: by, reviewed_at: today, review_hash: fingerprint(p.src), ...(src ? { source_hash: rememberSource(reviews, src.raw) } : {}) });
+        mark(reviews, p.mdRel, p.raw, by, today);
       }
     }
     await saveReviews(root, reviews);
   }
-  if (trackReviews) {
-    const evaluated = pages.map((p) => ({ mdRel: p.mdRel, review: reviewState(reviews, p.mdRel, p.raw) }));
+  if (trackReviews || toTranslate.length) {
+    const evaluated = pages.map((p) => {
+      const review = reviewState(reviews, p.mdRel, p.raw);
+      const src = sourceOf(p);
+      const source = src ? translationState(reviews, p.raw, src.mdRel, src.raw) : undefined;
+      return { mdRel: p.mdRel, review: source ? { ...review, source } : review };
+    });
     if (reviewFlag || statusFlag) for (let i = 0; i < pages.length; i++) pages[i].review = evaluated[i].review;
     checkReviews(evaluated, requireReview ? "error" : "warn", formatReviewDate, diag.report);
   }
@@ -1540,13 +1602,14 @@ async function build(root, { serve = false } = {}) {
   const localeHome = {};
   for (const code of localeList.map((l) => l.code))
     localeHome[code] = code === defaultLocale ? "index.html" : (pages.find((p) => p.outRel === `index.${code}.html`)?.outRel ?? "index.html");
+  const switchTarget = (pg, code) => byBaseLocale.get(pg.baseRel)?.get(code) ?? localeHome[code];
   const switcherFor = (pg) => {
     if (localeList.length < 2) return "";
     const prefix = "../".repeat(pg.depth);
     const currentLocale = localeList.find((L) => L.code === pg.locale) || localeList[0];
     const currentLabel = esc(currentLocale.label || currentLocale.code);
     const items = localeList.map((L) => {
-      const out = byBaseLocale.get(pg.baseRel)?.get(L.code) ?? localeHome[L.code];
+      const out = switchTarget(pg, L.code);
       const label = esc(L.label || L.code);
       const isCurrent = L.code === pg.locale;
       return `<li role="none"><a class="langswitch-item${isCurrent ? " current" : ""}" role="menuitem" tabindex="-1" href="${esc(prefix + out)}" hreflang="${esc(L.code)}" lang="${esc(L.code)}"${isCurrent ? ' aria-current="true"' : ""}><span class="langswitch-text">${label}</span><span class="langswitch-check" aria-hidden="true">${isCurrent ? "✓" : ""}</span></a></li>`;
@@ -1566,6 +1629,13 @@ async function build(root, { serve = false } = {}) {
     if (def) tags.push(`<link rel="alternate" hreflang="x-default" href="${esc(`${base}/${def === "index.html" ? "" : def}`)}" />`);
     return tags.length ? "\n    " + tags.join("\n    ") + "\n    " : "";
   };
+
+  if (altLocales.length) {
+    const manifestFile = manifest?.__path ? relative(root, manifest.__path).replace(/\\/g, "/") : "manifest.json";
+    const setup = { manifestFile, manifestRaw: manifest?.__raw || "" };
+    checkTranslations(pages, { ...setup, defaultLocale, locales: localeList, exists: (rel) => existsSync(join(root, rel)), localeOf: (rel) => localeInfo(rel).locale }, diag.report);
+    checkSwitcher({ ...setup, defaultLocale, locales: localeList, pages, items: (pg) => localeList.filter((L) => L?.code).map((L) => ({ code: L.code, out: switchTarget(pg, L.code) })) }, diag.report);
+  }
 
   // breadcrumb: each directory's index page is its "up one level" target, so a deep page
   // links Home > Section > Parent instead of jumping straight to the site root.
@@ -1660,6 +1730,12 @@ async function build(root, { serve = false } = {}) {
     commentsOut = { ...commentsCfg, themeUrl };
   }
 
+  checkReservedPath({
+    mount: manifestMount(manifest), configured: (ext.review?.mount ?? manifest?.review?.mount) != null,
+    pages, redirects: readRedirectMap(manifest), normalizeSource, normalizeTarget: (t) => normalizeTarget(t, new Set(pages.map((p) => p.outRel))).targetHtml,
+    base, manifestFile: manifest?.__path ? relative(root, manifest.__path).replace(/\\/g, "/") : "manifest.json", manifestRaw: manifest?.__raw || "",
+  }, diag.report);
+
   quietNew = pages.filter((p) => p.review?.state === "new").length * 2 > pages.length;
   const sidebarTree = showSidebar ? await buildSidebarTree(root, pages.filter((p) => p.locale === defaultLocale)) : null;
   if (sidebarTree) sidebarTree.homeAwaiting = flagged(pages.find((p) => p.isIndex)?.review);
@@ -1668,9 +1744,15 @@ async function build(root, { serve = false } = {}) {
     if (reviewing) {
       // The staff review server swaps this marker for its Mark reviewed button; the hash is the
       // body the reviewer is looking at, so a page that changes meanwhile cannot be marked.
-      const markHook = reviewFlag && process.env.F2W_REVIEW_ACTIONS === "1" && needsReview(pg.review) ? `\n<!--f2w:mark file="${encodeURIComponent(pg.mdRel)}" hash="${fingerprint(pg.src)}"-->` : "";
-      pg.body = afterTitle(pg.body, (reviewFlag ? reviewBadge(pg.review) : statusLine(pg.review)) + markHook);
-      if (pg.isIndex && reviewFlag) pg.body = afterTagline(pg.body, reviewQueue(pages.filter((p) => p.locale === pg.locale)));
+      // A translation's hook also names its source page and that page's fingerprint, so the mark
+      // records which version of the source the reviewer compared it against.
+      const src = pg.locale !== defaultLocale ? pages.find((p) => p.mdRel === pg.baseRel) : null;
+      const srcAttrs = src ? ` lang="${encodeURIComponent(pg.locale)}" source="${encodeURIComponent(src.mdRel)}" source_hash="${fingerprint(src.raw)}"` : "";
+      const markHook = reviewFlag && process.env.F2W_REVIEW_ACTIONS === "1" && needsReview(pg.review) ? `\n<!--f2w:mark file="${encodeURIComponent(pg.mdRel)}" hash="${fingerprint(pg.src)}"${srcAttrs}-->` : "";
+      const S = stringsFor(pg.locale);
+      pg.body = afterTitle(pg.body, (reviewFlag ? reviewBadge(pg.review, S, sourceName) : statusLine(pg.review, S)) + markHook);
+      if (pg.isIndex && reviewFlag) pg.body = afterTagline(pg.body, reviewQueue(pages.filter((p) => p.locale === pg.locale), sourceName)
+        + (pg.locale === defaultLocale ? translationProgress(pages, { defaultLocale, altLocales, labels: localeLabels }) : ""));
     }
     pg.jsonLd = pg.canonical ? JSON.stringify({
       "@context": "https://schema.org", "@type": pg.isIndex ? "WebSite" : "WebPage", name: pg.title,
@@ -1683,7 +1765,7 @@ async function build(root, { serve = false } = {}) {
     // Like Cloudflare's docs, each markdown twin opens by pointing an agent at the index, so one
     // that lands on a single page can still find the rest. Copy as Markdown drops this note.
     const index = base ? `${base}/llms.txt` : "../".repeat(pg.depth) + "llms.txt";
-    const note = [`> Documentation index: ${index}`, "> Fetch it to find every page of this site.", ...(pg.review ? [`> Review status: ${reviewNote(pg.review)}`] : [])].join("\n");
+    const note = [`> Documentation index: ${index}`, "> Fetch it to find every page of this site.", ...(pg.review ? [`> Review status: ${reviewNote(pg.review, stringsFor(pg.locale))}`] : [])].join("\n");
     await write(join(outDir, pg.twinRel), note + "\n\n" + pg.src.replace(/(\]\([^)]*?)README\.md/gi, "$1index.md"));
   }
   let copied = 0;

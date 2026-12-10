@@ -62,7 +62,7 @@ beforeAll(async () => {
 afterAll(() => { srv?.stop(); orgSrv?.stop(); fake.stop(); rmSync(work, { recursive: true, force: true }); });
 
 const setCookie = (res: Response, name: string) => res.headers.getSetCookie().map((c) => c.split(";")[0]).find((c) => c.startsWith(name + "="))?.slice(name.length + 1);
-async function signIn(base: string, code: string, next = "/review/", mount = "/review") {
+async function signIn(base: string, code: string, next = "/_review/", mount = "/_review") {
   const begin = await fetch(`${base}${mount}/auth/login?next=${encodeURIComponent(next)}`, { redirect: "manual" });
   const state = new URL(begin.headers.get("location")!).searchParams.get("state")!;
   const res = await fetch(`${base}${mount}/auth/callback?code=${code}&state=${state}`, { redirect: "manual", headers: { cookie: `f2w_oauth=${setCookie(begin, "f2w_oauth")}` } });
@@ -78,7 +78,7 @@ const formOf = (html: string) => {
   const val = (n: string) => form.match(new RegExp(`name="${n}" value="([^"]*)"`))![1];
   return { csrf: val("csrf"), file: val("file"), hash: val("hash"), back: val("back") };
 };
-const post = (cookie: string, fields: Record<string, string>, json = true) => fetch(`${srv.url}/review/__review/mark`, {
+const post = (cookie: string, fields: Record<string, string>, json = true) => fetch(`${srv.url}/_review/__review/mark`, {
   method: "POST", redirect: "manual", body: new URLSearchParams(fields),
   headers: { cookie, "content-type": "application/x-www-form-urlencoded", ...(json ? { accept: "application/json" } : {}) },
 });
@@ -107,43 +107,43 @@ test("the reader site needs no sign-in and shows no staff markers", async () => 
 });
 
 test("every staff request needs a GitHub sign-in, started with a state the callback must return", async () => {
-  for (const path of ["/review/", "/review/guide.html", "/review/search-index.json"]) {
+  for (const path of ["/_review/", "/_review/guide.html", "/_review/search-index.json"]) {
     const res = await fetch(srv.url + path, { redirect: "manual" });
     expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toBe(`/review/auth/login?next=${encodeURIComponent(path)}`);
+    expect(res.headers.get("location")).toBe(`/_review/auth/login?next=${encodeURIComponent(path)}`);
   }
-  expect((await fetch(`${srv.url}/review`, { redirect: "manual" })).headers.get("location")).toBe("/review/");
-  expect((await fetch(`${srv.url}/review/__review/mark`, { method: "POST", redirect: "manual", body: "file=guide.md" })).status).toBe(401);
-  const begin = await fetch(`${srv.url}/review/auth/login`, { redirect: "manual" });
+  expect((await fetch(`${srv.url}/_review`, { redirect: "manual" })).headers.get("location")).toBe("/_review/");
+  expect((await fetch(`${srv.url}/_review/__review/mark`, { method: "POST", redirect: "manual", body: "file=guide.md" })).status).toBe(401);
+  const begin = await fetch(`${srv.url}/_review/auth/login`, { redirect: "manual" });
   const to = new URL(begin.headers.get("location")!);
   expect(to.origin + to.pathname).toBe(`${fake.url}/login/oauth/authorize`);
   expect(to.searchParams.get("client_id")).toBe("client-1");
-  expect(to.searchParams.get("redirect_uri")).toBe(`${srv.url}/review/auth/callback`);
+  expect(to.searchParams.get("redirect_uri")).toBe(`${srv.url}/_review/auth/callback`);
   expect(to.searchParams.get("state")!.length).toBeGreaterThan(20);
   // A public repo asks only for public_repo, so the token never reaches the reviewer's private repos.
   expect(to.searchParams.get("scope")).toBe("public_repo");
-  const orgTo = new URL((await fetch(`${orgSrv.url}/review/auth/login`, { redirect: "manual" })).headers.get("location")!);
+  const orgTo = new URL((await fetch(`${orgSrv.url}/_review/auth/login`, { redirect: "manual" })).headers.get("location")!);
   expect(orgTo.searchParams.get("scope")).toBe("public_repo read:org");
   const priv = start({ F2W_REVIEW_PRIVATE: "1", F2W_REVIEW_URL: "https://docs.acme.test" });
-  const privTo = new URL((await fetch(`${priv.url}/review/auth/login`, { redirect: "manual" })).headers.get("location")!);
+  const privTo = new URL((await fetch(`${priv.url}/_review/auth/login`, { redirect: "manual" })).headers.get("location")!);
   expect(privTo.searchParams.get("scope")).toBe("repo");
-  expect(privTo.searchParams.get("redirect_uri")).toBe("https://docs.acme.test/review/auth/callback");
+  expect(privTo.searchParams.get("redirect_uri")).toBe("https://docs.acme.test/_review/auth/callback");
   priv.stop();
   const cookie = begin.headers.getSetCookie()[0];
   expect(cookie).toContain("HttpOnly");
   expect(cookie).toContain("Secure");
   expect(cookie).toContain("SameSite=Lax");
-  expect(cookie).toContain("Path=/review");
+  expect(cookie).toContain("Path=/_review");
   // A callback whose state was not started in this browser is refused.
-  const forged = await fetch(`${srv.url}/review/auth/callback?code=code-alex&state=made-up`, { redirect: "manual", headers: { cookie: `f2w_oauth=${setCookie(begin, "f2w_oauth")}` } });
+  const forged = await fetch(`${srv.url}/_review/auth/callback?code=code-alex&state=made-up`, { redirect: "manual", headers: { cookie: `f2w_oauth=${setCookie(begin, "f2w_oauth")}` } });
   expect(forged.status).toBe(400);
   expect(setCookie(forged, "f2w_session")).toBeFalsy();
   // A tampered session cookie counts as no session.
   const { cookie: good } = await signIn(srv.url, "code-alex");
-  expect((await fetch(srv.url + "/review/", { headers: { cookie: good } , redirect: "manual" })).status).toBe(200);
-  expect((await fetch(srv.url + "/review/", { headers: { cookie: good.slice(0, -4) + "AAAA" }, redirect: "manual" })).status).toBe(302);
+  expect((await fetch(srv.url + "/_review/", { headers: { cookie: good } , redirect: "manual" })).status).toBe(200);
+  expect((await fetch(srv.url + "/_review/", { headers: { cookie: good.slice(0, -4) + "AAAA" }, redirect: "manual" })).status).toBe(302);
   // A sign-in cannot be used to bounce to the reader site or elsewhere.
-  expect((await signIn(srv.url, "code-alex", "//evil.test/")).res.headers.get("location")).toBe("/review/");
+  expect((await signIn(srv.url, "code-alex", "//evil.test/")).res.headers.get("location")).toBe("/_review/");
   expect(logs.join("\n")).not.toContain("tok-alex");
 });
 
@@ -161,14 +161,14 @@ test("with F2W_REVIEW_ORG set, a repo admin outside the org is refused and a mem
   expect(outsider.cookie).toBe("");
   // Without the org rule the same person may review.
   expect((await signIn(srv.url, "code-casey")).res.status).toBe(302);
-  const member = await signIn(orgSrv.url, "code-alex", "/review/guide.html");
+  const member = await signIn(orgSrv.url, "code-alex", "/_review/guide.html");
   expect(member.res.status).toBe(302);
-  expect(member.res.headers.get("location")).toBe("/review/guide.html");
+  expect(member.res.headers.get("location")).toBe("/_review/guide.html");
 });
 
 test("a mark without the page's CSRF token is refused", async () => {
   const { cookie } = await signIn(srv.url, "code-alex");
-  const form = formOf((await page(cookie, "/review/guide.html")).html)!;
+  const form = formOf((await page(cookie, "/_review/guide.html")).html)!;
   expect(form).not.toBeNull();
   const before = marksBy("alex-doe").length;
   const { csrf, ...rest } = form;
@@ -181,7 +181,7 @@ test("a mark without the page's CSRF token is refused", async () => {
 
 test("a stale hash is refused when the page changed on GitHub after the build", async () => {
   const { cookie } = await signIn(srv.url, "code-alex");
-  const form = formOf((await page(cookie, "/review/guide.html")).html)!;
+  const form = formOf((await page(cookie, "/_review/guide.html")).html)!;
   // The docs generator rewrites the page on main; the site has not rebuilt yet.
   fake.pushToBase("docs/guide.md", files["docs/guide.md"].replace("Read this first.", "Read this first, then the access page."));
   const res = await post(cookie, form);
@@ -191,7 +191,7 @@ test("a stale hash is refused when the page changed on GitHub after the build", 
   expect(parseFrontMatter(fake.file(REVIEW_BRANCH, "docs/guide.md")!).data.reviewed_by).toBeUndefined();
   // After the rebuild the page shows the new text with a fresh fingerprint, which can be marked.
   await rebuild();
-  const fresh = formOf((await page(cookie, "/review/guide.html")).html)!;
+  const fresh = formOf((await page(cookie, "/_review/guide.html")).html)!;
   expect(fresh.hash).not.toBe(form.hash);
   expect((await post(cookie, fresh)).status).toBe(200);
 });
@@ -199,7 +199,7 @@ test("a stale hash is refused when the page changed on GitHub after the build", 
 test("a good mark writes the three keys with the reviewer's token on the review branch and keeps one pull request", async () => {
   const { cookie } = await signIn(srv.url, "code-alex");
   const today = new Date().toISOString().slice(0, 10);
-  const { html } = await page(cookie, "/review/access.html");
+  const { html } = await page(cookie, "/_review/access.html");
   const form = formOf(html)!;
   expect(html).toContain("Not reviewed by a human yet");
   expect(html).toContain("signed in as Alex Doe");
@@ -228,17 +228,17 @@ test("a good mark writes the three keys with the reviewer's token on the review 
   expect(fake.pulls[0]).toMatchObject({ title: PR_TITLE, head: REVIEW_BRANCH, base: "main", state: "open" });
 
   // Without JavaScript the form posts and a short page confirms the mark.
-  const homeForm = formOf((await page(cookie, "/review/")).html)!;
+  const homeForm = formOf((await page(cookie, "/_review/")).html)!;
   const plainPost = await post(cookie, homeForm, false);
   expect(plainPost.status).toBe(200);
-  expect(await plainPost.text()).toContain('href="/review/"');
+  expect(await plainPost.text()).toContain('href="/_review/"');
   expect(fake.pulls).toHaveLength(1);
   expect(fake.pulls[0].body).toContain("`access.md` reviewed by Alex Doe");
   expect(fake.pulls[0].body).toContain("`README.md` reviewed by Alex Doe");
 
   // The push to docs-review/marks rebuilds the site; the next load shows the mark.
   await rebuild();
-  const reviewed = await page(cookie, "/review/access.html");
+  const reviewed = await page(cookie, "/_review/access.html");
   expect(reviewed.html).toContain("Automatically generated · Reviewed by Alex Doe on");
   expect(formOf(reviewed.html)).toBeNull();
 
@@ -247,7 +247,7 @@ test("a good mark writes the three keys with the reviewer's token on the review 
   const casey = await signIn(srv.url, "code-casey");
   fake.pushToBase("docs/access.md", (fake.file("main", "docs/access.md") || files["docs/access.md"]).replace("monthly", "weekly"));
   await rebuild();
-  const changed = await page(casey.cookie, "/review/access.html");
+  const changed = await page(casey.cookie, "/_review/access.html");
   expect(changed.html).toContain("Changed since Alex Doe's review");
   expect(changed.html).toContain('class="review-diff"');
   expect((await post(casey.cookie, formOf(changed.html)!)).status).toBe(200);

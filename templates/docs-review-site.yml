@@ -1,5 +1,5 @@
-# Serverless staff review: the reader site at / and the staff site under /review, on a
-# Cloudflare Worker. Copy to .github/workflows/docs-review-site.yml in the docs repo, fill in
+# Serverless staff review: the reader site at / and the staff site under /_review (review.mount
+# in the docs' manifest.json), on a Cloudflare Worker. Copy to .github/workflows/docs-review-site.yml in the docs repo, fill in
 # the env block, and see "Serverless staff review" in the folder2website README for the
 # one-time setup (OAuth app, Cloudflare token, Worker secrets, custom domain).
 #
@@ -22,7 +22,6 @@ concurrency:
 
 env:
   WORKER_NAME: acme-docs                    # the Worker's name in Cloudflare
-  MOUNT: /review                            # "/" when review has a hostname of its own, with no reader site
   F2W_REF: main                             # pin a commit of spashii/folder2website
   F2W_ARGS: ""                              # generator options for both sites, such as --base-url https://docs.example.com
   GITHUB_CLIENT_ID: Ov23li0000000000000     # the OAuth app's client ID (not secret)
@@ -68,8 +67,9 @@ jobs:
         working-directory: f2w
         run: bun install --frozen-lockfile
 
+      # The staff path comes from review.mount in the docs' manifest.json ("/_review" when unset).
       - name: Build the reader and staff sites
-        run: bun f2w/review-build.ts --reader "repo/$F2W_REVIEW_PATH" --staff "staff/$F2W_REVIEW_PATH" --out dist --mount "$MOUNT" --worker "$WORKER_NAME" -- $F2W_ARGS
+        run: bun f2w/review-build.ts --reader "repo/$F2W_REVIEW_PATH" --staff "staff/$F2W_REVIEW_PATH" --out dist --worker "$WORKER_NAME" -- $F2W_ARGS
 
       - name: Deploy to Cloudflare
         run: f2w/node_modules/.bin/wrangler deploy --config dist.wrangler.json
