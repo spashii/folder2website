@@ -8,6 +8,7 @@
 //                                 [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages]
 //                                 [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>]
 //                                 [--port 4321] [--serve]
+//   folder2website <work-dir> --review-server [--port 4321]   (staff review, configured by env; see README)
 //
 // ponytail: a small script, not a framework. Want search/sidebar/versioning?
 // reach for VitePress instead of growing this.
@@ -30,7 +31,7 @@ import { REVIEW_FILE, fingerprint, formatReviewDate, loadReviews, mark, needsRev
 import { emitRedirects, resolveRedirects } from "./redirects.ts";
 
 const argv = process.argv.slice(2);
-const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve]";
+const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve] [--review-server]";
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(usage);
   process.exit(0);
@@ -1651,7 +1652,10 @@ async function build(root, { serve = false } = {}) {
   const reviewing = pages.some((p) => p.review);
   for (const pg of pages) {
     if (reviewing) {
-      pg.body = afterTitle(pg.body, reviewFlag ? reviewBadge(pg.review) : statusLine(pg.review));
+      // The staff review server swaps this marker for its Mark reviewed button; the hash is the
+      // body the reviewer is looking at, so a page that changes meanwhile cannot be marked.
+      const markHook = reviewFlag && process.env.F2W_REVIEW_ACTIONS === "1" && needsReview(pg.review) ? `\n<!--f2w:mark file="${encodeURIComponent(pg.mdRel)}" hash="${fingerprint(pg.src)}"-->` : "";
+      pg.body = afterTitle(pg.body, (reviewFlag ? reviewBadge(pg.review) : statusLine(pg.review)) + markHook);
       if (pg.isIndex && reviewFlag) pg.body = afterTagline(pg.body, reviewQueue(pages.filter((p) => p.locale === pg.locale)));
     }
     pg.jsonLd = pg.canonical ? JSON.stringify({
@@ -1752,6 +1756,10 @@ function sourceSig(root) {
   return Math.round(s);
 }
 
+if (argv.includes("--review-server")) {
+  const { runFromCli } = await import("./review-server.ts");
+  await runFromCli({ dir: resolve(target), port, argv });
+} else {
 const root = await resolveRoot();
 
 if (argv.includes("--serve")) {
@@ -1802,4 +1810,5 @@ if (argv.includes("--serve")) {
   if (r.diagnostics.length) console.warn(formatPretty(r.diagnostics));
   if (r.review) console.log(`review: ${r.review.awaiting.length} awaiting, ${r.review.reviewed} reviewed (${REVIEW_FILE})`);
   console.log(`done: ${outDir} (${r.pages} pages, ${r.assets} assets)`);
+}
 }
