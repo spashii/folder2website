@@ -1,4 +1,4 @@
-// A local stand-in for the parts of GitHub the staff review server talks to: the OAuth web flow
+// A local stand-in for the parts of GitHub staff review talks to: the OAuth web flow
 // and the REST endpoints for refs, trees, blobs, contents, merges, commits and pull requests.
 // Tests and the local demo run against it so nothing ever reaches the real GitHub.
 import { createHash } from "node:crypto";
@@ -40,7 +40,7 @@ const blobSha = (s: Content) => {
 const b64 = (s: Content) => bytes(s).toString("base64");
 
 export function startFakeGitHub(opts: {
-  owner: string; repo: string; base?: string;
+  owner: string; repo: string; base?: string; port?: number;
   files: Record<string, Content>;
   users: FakeUser[];
   clientId: string; clientSecret: string;
@@ -82,7 +82,7 @@ export function startFakeGitHub(opts: {
   const fail = (status: number, message: string) => json({ message }, status);
 
   const server = Bun.serve({
-    port: 0,
+    port: opts.port ?? 0,
     async fetch(req) {
       const url = new URL(req.url);
       const path = url.pathname;
@@ -231,6 +231,10 @@ export function startFakeGitHub(opts: {
     url: server.url.origin,
     calls, pulls, branches,
     file: (branch: string, path: string) => { const c = commits.get(branches.get(branch)!)?.files.get(path); return c === undefined ? undefined : String(c); },
+    files: (branch: string) => new Map([...commits.get(branches.get(branch)!)!.files].map(([k, v]) => [k, String(v)])),
+    // Every version a file had on a branch, newest first, as a git log of it would list them.
+    history: (branch: string, path: string) => [...ancestors(branches.get(branch)!)].map((s) => commits.get(s)!).sort((a, b) => b.at - a.at)
+      .map((c) => c.files.get(path)).filter((c): c is Content => c !== undefined).map(String),
     log: (branch: string) => [...ancestors(branches.get(branch)!)].map((s) => commits.get(s)!).sort((a, b) => b.at - a.at),
     // Someone else changes the base branch, as a docs regeneration would.
     pushToBase: (path: string, content: Content, author = "docs-generator") => {

@@ -8,7 +8,7 @@
 //                                 [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages]
 //                                 [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>]
 //                                 [--port 4321] [--serve]
-//   folder2website <work-dir> --review-server [--port 4321]   (staff review, configured by env; see README)
+//   folder2website <built-dir> --review-server [--port 4321]  (local preview of serverless staff review; see README)
 //
 // ponytail: a small script, not a framework. Want search/sidebar/versioning?
 // reach for VitePress instead of growing this.
