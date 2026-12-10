@@ -429,11 +429,17 @@ async function manifestCss(manifest, ext, root) {
   return css ? `\n/* web app manifest */\n${css}\n` : "";
 }
 
+const decodeHtml = (s) => s
+  .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+  .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+  .replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
 function enrichHeadings(body) {
   const toc = [], used = new Set();
   body = body.replace(/<h([23])>([\s\S]*?)<\/h\1>/g, (_m, lvl, inner) => {
-    const text = inner.replace(/<[^>]+>/g, "").trim();
-    let id = text.toLowerCase().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "section";
+    const rawText = inner.replace(/<[^>]+>/g, "").trim();
+    const text = decodeHtml(rawText);
+    let id = rawText.toLowerCase().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "section";
     const base = id; let n = 1; while (used.has(id)) id = `${base}-${++n}`;
     used.add(id);
     toc.push({ lvl: +lvl, id, text });
@@ -445,7 +451,6 @@ function enrichHeadings(body) {
   return { body: tocHtml && body.includes("</h1>") ? body.replace("</h1>", "</h1>\n" + tocHtml) : tocHtml + body, headings: toc };
 }
 
-const decodeHtml = (s) => s.replace(/&(?:amp|lt|gt|quot|#39|#x27);/g, (m) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&#x27;": "'" })[m]);
 function onThisPageHtml(headings) {
   if (!Array.isArray(headings) || headings.length < 2) return "";
   const items = headings.map((h) => `<li class="lvl${h.lvl}"><a href="#${esc(h.id)}">${esc(decodeHtml(h.text))}</a></li>`).join("");

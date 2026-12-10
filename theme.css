@@ -497,6 +497,7 @@ body.graph-open-body { overflow: hidden; }
   font-weight: 600;
 }
 @media (min-width: 1181px) {
+  body.has-otp details.toc { display: none; }
   body.has-otp .table-wrap,
   body.has-otp .shots,
   body.has-otp pre.mermaid:not(.failed) {
