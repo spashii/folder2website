@@ -51,6 +51,10 @@ GITHUB_TOKEN=github_pat_... bunx github:spashii/folder2website#main owner/repo
   [`docs/manifest.md`](docs/manifest.md#lint).
 - `--review`: show quiet review status lines and review markers. Off by default.
   See [Review](#review).
+- `--review-status`: the reader view of review. Each page shows only its status
+  line, such as `Automatically generated · Not reviewed by a human yet`, with no
+  dots, awaiting list or diffs. Use it for the published site and `--review` for
+  the staff copy.
 - `--require-review`: with `--check`, fail (exit 1) when any page is unreviewed
   or changed since review.
 - `--mark-reviewed <file.md>`: record that a person reviewed this page in its
@@ -122,7 +126,7 @@ it on. Pages may carry optional YAML front matter between `---` lines:
 
 ```yaml
 ---
-generated_by: an agent
+generated_by: docs generator
 reviewed_by: Alex Doe
 reviewed_at: 2026-12-10
 review_hash: sha256:...
@@ -136,12 +140,16 @@ Front matter is always stripped from HTML, markdown twins, search, and
 stores body snapshots for word/line diffs; front matter takes precedence when
 `reviewed_by` or `review_hash` is set.
 
-When `--review` is on, each page shows:
+With `--review-status`, readers see only the status line under each title.
+When `--review` is on, staff see each page with:
 
-- a quiet status line under its title (e.g. `Written by an agent · Reviewed by
-  Alex Doe on 10 Dec 2026`, `Written by an agent · Not reviewed yet`, or
-  `Changed since Alex Doe's review on 10 Dec 2026`), plus word-level diffs for
-  changed pages;
+- a quiet status line under its title. A page with `generated_by` reads
+  `Automatically generated · Not reviewed by a human yet`, then
+  `Automatically generated · Reviewed by Alex Doe on 10 Dec 2026`, or
+  `Automatically generated · Changed since Alex Doe's review on 10 Dec 2026`.
+  The value of `generated_by` is kept as a record and not shown. Pages without
+  it read `Not reviewed yet` or `Reviewed by ...`. Changed pages also show
+  word-level diffs;
 - a dot beside unreviewed or changed pages in the sidebar;
 - a list of every page awaiting review on the home page;
 - the same status line in its markdown twin and in `llms.txt`, so agents know.

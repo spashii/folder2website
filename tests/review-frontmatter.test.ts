@@ -80,11 +80,11 @@ test("formatReviewDate and reviewNote format quiet status lines", () => {
   expect(formatReviewDate("2026-01-05T14:30:00Z")).toBe("5 Jan 2026");
 
   expect(reviewNote({ state: "reviewed", by: "Alex Doe", at: "2026-12-10", generatedBy: "an agent" }))
-    .toBe("Written by an agent · Reviewed by Alex Doe on 10 Dec 2026");
+    .toBe("Automatically generated · Reviewed by Alex Doe on 10 Dec 2026");
   expect(reviewNote({ state: "new", generatedBy: "an agent" }))
-    .toBe("Written by an agent · Not reviewed yet");
+    .toBe("Automatically generated · Not reviewed by a human yet");
   expect(reviewNote({ state: "changed", by: "Alex Doe", at: "2026-12-10", generatedBy: "an agent" }))
-    .toBe("Written by an agent · Changed since Alex Doe's review on 10 Dec 2026");
+    .toBe("Automatically generated · Changed since Alex Doe's review on 10 Dec 2026");
 
   expect(reviewNote({ state: "reviewed", by: "Alex Doe", at: "2026-12-10" }))
     .toBe("Reviewed by Alex Doe on 10 Dec 2026");
@@ -208,11 +208,11 @@ test("quiet status line appears in HTML, markdown twin, and llms.txt when --revi
 
   // HTML quiet status lines
   expect(await Bun.file(join(out, "index.html")).text())
-    .toContain('<p class="review-badge"><span class="review-dot"></span>Written by an agent · Not reviewed yet</p>');
+    .toContain('<p class="review-badge"><span class="review-dot"></span>Automatically generated · Not reviewed by a human yet</p>');
   expect(await Bun.file(join(out, "reviewed.html")).text())
-    .toContain('<p class="review-badge review-ok">Written by an agent · Reviewed by Alex Doe on 10 Dec 2026</p>');
+    .toContain('<p class="review-badge review-ok">Automatically generated · Reviewed by Alex Doe on 10 Dec 2026</p>');
   expect(await Bun.file(join(out, "changed.html")).text())
-    .toContain("<p><span class=\"review-dot\"></span>Written by an agent · Changed since Alex Doe's review on 10 Dec 2026</p>");
+    .toContain("<p><span class=\"review-dot\"></span>Automatically generated · Changed since Alex Doe's review on 10 Dec 2026</p>");
   expect(await Bun.file(join(out, "plain-reviewed.html")).text())
     .toContain('<p class="review-badge review-ok">Reviewed by Jordan Roe on 5 Jan 2026</p>');
   expect(await Bun.file(join(out, "plain-new.html")).text())
@@ -220,11 +220,11 @@ test("quiet status line appears in HTML, markdown twin, and llms.txt when --revi
 
   // Markdown twins
   expect(await Bun.file(join(out, "index.md")).text())
-    .toContain("> Review status: Written by an agent · Not reviewed yet\n");
+    .toContain("> Review status: Automatically generated · Not reviewed by a human yet\n");
   expect(await Bun.file(join(out, "reviewed.md")).text())
-    .toContain("> Review status: Written by an agent · Reviewed by Alex Doe on 10 Dec 2026\n");
+    .toContain("> Review status: Automatically generated · Reviewed by Alex Doe on 10 Dec 2026\n");
   expect(await Bun.file(join(out, "changed.md")).text())
-    .toContain("> Review status: Written by an agent · Changed since Alex Doe's review on 10 Dec 2026\n");
+    .toContain("> Review status: Automatically generated · Changed since Alex Doe's review on 10 Dec 2026\n");
   expect(await Bun.file(join(out, "plain-reviewed.md")).text())
     .toContain("> Review status: Reviewed by Jordan Roe on 5 Jan 2026\n");
   expect(await Bun.file(join(out, "plain-new.md")).text())
@@ -232,9 +232,9 @@ test("quiet status line appears in HTML, markdown twin, and llms.txt when --revi
 
   // llms.txt
   const llms = await Bun.file(join(out, "llms.txt")).text();
-  expect(llms).toContain("- [Docs](index.md): Written by an agent · Not reviewed yet. Overview.");
-  expect(llms).toContain("- [Reviewed](reviewed.md): Written by an agent · Reviewed by Alex Doe on 10 Dec 2026. Verified content.");
-  expect(llms).toContain("- [Changed](changed.md): Written by an agent · Changed since Alex Doe's review on 10 Dec 2026. Updated content.");
+  expect(llms).toContain("- [Docs](index.md): Automatically generated · Not reviewed by a human yet. Overview.");
+  expect(llms).toContain("- [Reviewed](reviewed.md): Automatically generated · Reviewed by Alex Doe on 10 Dec 2026. Verified content.");
+  expect(llms).toContain("- [Changed](changed.md): Automatically generated · Changed since Alex Doe's review on 10 Dec 2026. Updated content.");
   expect(llms).toContain("- [Plain Reviewed](plain-reviewed.md): Reviewed by Jordan Roe on 5 Jan 2026. Checked content.");
   expect(llms).toContain("- [Plain New](plain-new.md): Not reviewed yet. Fresh draft.");
 });
@@ -274,14 +274,14 @@ test("--mark-reviewed writes front matter preserving generated_by, and edit-afte
   await Bun.write(join(docs, "guide.md"), wsEdited);
   await run(docs, "--out", out, "--review");
   expect(await Bun.file(join(out, "guide.html")).text())
-    .toContain("Written by echo-docs-swarm · Reviewed by Alex Doe on ");
+    .toContain("Automatically generated · Reviewed by Alex Doe on ");
 
   // Real text edit shows as changed since review with word-level diff from reviewed.json snapshot
   const textEdited = rawAfterMark.replace("Keys rotate monthly.", "Keys rotate weekly.");
   await Bun.write(join(docs, "guide.md"), textEdited);
   await run(docs, "--out", out, "--review");
   const changedHtml = await Bun.file(join(out, "guide.html")).text();
-  expect(changedHtml).toContain("Written by echo-docs-swarm · Changed since Alex Doe's review on ");
+  expect(changedHtml).toContain("Automatically generated · Changed since Alex Doe's review on ");
   expect(changedHtml).toContain('<div class="rd-mod"><span class="sr-only">Edited: </span>Keys rotate <del>monthly.</del><ins>weekly.</ins></div>');
 });
 

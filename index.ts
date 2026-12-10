@@ -6,7 +6,7 @@
 //   folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...]
 //                                 [--base-url https://...] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>]
 //                                 [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages]
-//                                 [--check [--json]] [--review] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>]
+//                                 [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>]
 //                                 [--port 4321] [--serve]
 //
 // ponytail: a small script, not a framework. Want search/sidebar/versioning?
@@ -30,7 +30,7 @@ import { REVIEW_FILE, fingerprint, formatReviewDate, loadReviews, mark, needsRev
 import { emitRedirects, resolveRedirects } from "./redirects.ts";
 
 const argv = process.argv.slice(2);
-const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve]";
+const usage = "usage: folder2website <path-or-repo> [--out <dir>] [--token <T>] [--entry f.md ...] [--base-url <url>] [--manifest <path>] [--lint-config <path> ...] [--clone-dir <dir>] [--hide-generator-attribution] [--hide-footer-actions] [--hide-related-pages] [--hide-commit-info] [--hide-sidebar] [--check [--json]] [--review | --review-status] [--require-review] [--mark-reviewed <f.md|all> ...] [--reviewer <name>] [--port <n>] [--serve]";
 if (argv.includes("-h") || argv.includes("--help")) {
   console.log(usage);
   process.exit(0);
@@ -63,7 +63,11 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const seeds = argv.reduce((a, x, i) => (x === "--entry" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
 const lintConfigPaths = argv.reduce((a, x, i) => (x === "--lint-config" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
 const toMark = argv.reduce((a, x, i) => (x === "--mark-reviewed" && argv[i + 1] ? [...a, argv[i + 1]] : a), []);
+// --review is the staff view: dots, the awaiting list and what changed. --review-status is the
+// reader view: only the quiet status line, so a fresh site where every page is unreviewed does
+// not read as one long to-do list.
 const reviewFlag = argv.includes("--review");
+const statusFlag = !reviewFlag && argv.includes("--review-status");
 const requireReview = argv.includes("--require-review");
 
 const here = import.meta.dir;
@@ -589,6 +593,9 @@ function reviewBadge(r) {
   const changes = shown.map(row).join("") + (all.length > shown.length ? `<p class="rd-more">and ${all.length - shown.length} more changed lines</p>` : "");
   const diff = changes ? `<details class="review-diff"><summary>What changed since then</summary>${changes}</details>` : "";
   return `<div class="review-badge"><p><span class="review-dot"></span>${line}</p>${diff}</div>`;
+}
+function statusLine(r) {
+  return r ? `<p class="review-badge review-status">${esc(reviewNote(r))}</p>` : "";
 }
 function reviewQueue(pages) {
   const waiting = pages.filter((p) => needsReview(p.review));
@@ -1312,7 +1319,7 @@ async function buildSidebarTree(root, pages) {
   const home = pages.find((p) => p.isIndex) || pages[0];
   const byMd = new Map(pages.map((p) => [p.mdRel, p]));
   const placed = new Set([home.outRel]);
-  const item = (title, page) => ({ title: title || page.title, outRel: page.outRel, children: [], awaiting: needsReview(page.review) });
+  const item = (title, page) => ({ title: title || page.title, outRel: page.outRel, children: [], awaiting: reviewFlag && needsReview(page.review) });
   const explicit = join(root, posix.dirname(home.mdRel), "sidebar.json");
   if (existsSync(explicit)) {
     const conv = (entries) => (entries || []).map((e) => {
@@ -1459,7 +1466,7 @@ async function build(root, { serve = false } = {}) {
   // before rendering, so pages just marked already read as reviewed when markers are on.
   const hasReviewMeta = pages.some((p) => hasReviewFrontMatter(p.fm));
   const hasReviewFile = existsSync(join(root, REVIEW_FILE));
-  const trackReviews = reviewFlag || requireReview || hasReviewMeta || hasReviewFile;
+  const trackReviews = reviewFlag || statusFlag || requireReview || hasReviewMeta || hasReviewFile;
   let reviews = trackReviews || toMark.length ? (await loadReviews(root)) ?? { version: 1, pages: {} } : null;
   if (toMark.length && checkOnly) console.warn(`  --mark-reviewed ignored: --check never writes`);
   else if (toMark.length) {
@@ -1481,7 +1488,7 @@ async function build(root, { serve = false } = {}) {
   }
   if (trackReviews) {
     const evaluated = pages.map((p) => ({ mdRel: p.mdRel, review: reviewState(reviews, p.mdRel, p.raw) }));
-    if (reviewFlag) for (let i = 0; i < pages.length; i++) pages[i].review = evaluated[i].review;
+    if (reviewFlag || statusFlag) for (let i = 0; i < pages.length; i++) pages[i].review = evaluated[i].review;
     checkReviews(evaluated, requireReview ? "error" : "warn", formatReviewDate, diag.report);
   }
 
@@ -1640,12 +1647,12 @@ async function build(root, { serve = false } = {}) {
   }
 
   const sidebarTree = showSidebar ? await buildSidebarTree(root, pages.filter((p) => p.locale === defaultLocale)) : null;
-  if (sidebarTree) sidebarTree.homeAwaiting = needsReview(pages.find((p) => p.isIndex)?.review);
+  if (sidebarTree) sidebarTree.homeAwaiting = reviewFlag && needsReview(pages.find((p) => p.isIndex)?.review);
   const reviewing = pages.some((p) => p.review);
   for (const pg of pages) {
     if (reviewing) {
-      pg.body = afterTitle(pg.body, reviewBadge(pg.review));
-      if (pg.isIndex) pg.body = afterTagline(pg.body, reviewQueue(pages.filter((p) => p.locale === pg.locale)));
+      pg.body = afterTitle(pg.body, reviewFlag ? reviewBadge(pg.review) : statusLine(pg.review));
+      if (pg.isIndex && reviewFlag) pg.body = afterTagline(pg.body, reviewQueue(pages.filter((p) => p.locale === pg.locale)));
     }
     pg.jsonLd = pg.canonical ? JSON.stringify({
       "@context": "https://schema.org", "@type": pg.isIndex ? "WebSite" : "WebPage", name: pg.title,

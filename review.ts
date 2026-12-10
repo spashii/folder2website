@@ -129,9 +129,11 @@ export function formatReviewDate(date?: string): string {
 }
 
 // Quiet status line shown under the page title, in the markdown twin, and in llms.txt.
+// generated_by is kept in the front matter as a record; readers only learn that the page was
+// generated, so the line reads the same whatever tool or person produced it.
 export function reviewNote(r: ReviewState) {
-  const prefix = r.generatedBy ? `Written by ${r.generatedBy} · ` : "";
-  if (r.state === "new") return `${prefix}Not reviewed yet`;
+  const prefix = r.generatedBy ? "Automatically generated · " : "";
+  if (r.state === "new") return r.generatedBy ? `${prefix}Not reviewed by a human yet` : "Not reviewed yet";
   const by = r.by || "a person";
   const date = formatReviewDate(r.at);
   if (r.state === "changed") return `${prefix}Changed since ${by}'s review${date ? ` on ${date}` : ""}`;
