@@ -378,11 +378,15 @@ body.graph-open-body { overflow: hidden; }
 :root { --sb-w: 272px; --sb-t: .32s; --sb-ease: cubic-bezier(.4, 0, .2, 1); }
 @media (prefers-reduced-motion: reduce) { :root { --sb-t: 0s; } }
 .sb-toggle { position: fixed; top: 14px; left: 14px; z-index: 41; view-transition-name: f2w-sb-toggle; }
-.sidebar { position: fixed; top: 0; left: 0; bottom: 0; width: var(--sb-w); box-sizing: border-box; padding: 64px 14px 28px 18px;
+.sidebar { position: fixed; top: 0; left: 0; bottom: 0; width: var(--sb-w); box-sizing: border-box; padding: 0 14px 28px 18px;
   overflow-y: auto; overscroll-behavior: contain; background: var(--bg); border-right: 1px solid var(--line); z-index: 39;
   font-size: 14.5px; line-height: 1.4; transform: translateX(-100%); visibility: hidden; will-change: transform;
   transition: transform var(--sb-t) var(--sb-ease), visibility var(--sb-t), box-shadow var(--sb-t) var(--sb-ease);
   view-transition-name: f2w-sidebar; }
+/* a band at the top of the rail that stays put while the list scrolls, so items slide under it
+   instead of under the floating menu button */
+.sidebar::before { content: ""; display: block; position: sticky; top: 0; height: 64px; margin: 0 -14px 0 -18px;
+  background: linear-gradient(var(--bg) 82%, transparent); z-index: 1; }
 .sb-open .sidebar { transform: none; visibility: visible; box-shadow: 0 0 48px color-mix(in srgb, var(--fg) 18%, transparent); }
 .sb-backdrop { position: fixed; inset: 0; z-index: 38; background: color-mix(in srgb, var(--fg) 30%, transparent);
   opacity: 0; visibility: hidden; transition: opacity var(--sb-t) ease, visibility var(--sb-t); }
