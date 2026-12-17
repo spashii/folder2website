@@ -444,8 +444,14 @@ body.graph-open-body { overflow: hidden; }
 :root { --otp-w: 224px; }
 .page-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, var(--width)) minmax(var(--otp-w), 1fr);
+  grid-template-columns: minmax(48px, .25fr) minmax(0, var(--width)) minmax(var(--otp-w), 1fr);
   align-items: start;
+}
+/* The reading column leans left so it sits a short gutter from the open rail instead of centring in
+   the space beside it; closing the rail moves it left by the rail's width. */
+@media (min-width: 1200px) {
+  .page-layout { transition: grid-template-columns var(--sb-t) var(--sb-ease); }
+  .sb-open .page-layout { grid-template-columns: minmax(48px, 0fr) minmax(0, var(--width)) minmax(var(--otp-w), 1fr); }
 }
 .page-layout > .wrap { grid-column: 2; width: 100%; margin: 0; }
 .on-this-page {
